@@ -1,5 +1,5 @@
 # Pinned by digest so rebuilds are reproducible; Dependabot proposes updates.
-FROM python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+FROM python:3.15.3-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc
 
 WORKDIR /app
 
