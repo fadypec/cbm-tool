@@ -541,7 +541,15 @@ _metrics = _Metrics()
 
 
 def get_client_ip(request: Request) -> str:
-    """Return the real client IP from the rightmost X-Forwarded-For entry."""
+    """Return the visitor's address, which every per-visitor limit counts by.
+
+    Railway's edge sends the visitor's address in X-Real-IP (its documented
+    header). The rightmost X-Forwarded-For entry is not stable on Railway: a
+    live test in December 2026 showed limits keyed on it were never reached,
+    so it is only a fallback for other hosts."""
+    real_ip = request.headers.get("X-Real-IP", "").strip()
+    if real_ip:
+        return real_ip
     xff = request.headers.get("X-Forwarded-For")
     if xff:
         # Rightmost entry is the one added by the trusted reverse proxy

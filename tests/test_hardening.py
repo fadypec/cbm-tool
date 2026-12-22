@@ -433,12 +433,20 @@ class TestRequestId:
 # ── CBMAPI-10: get_client_ip ─────────────────────────────────────────────────
 
 
-def _request(xff=None, client_addr=("192.0.2.1", 5000)):
+def _request(xff=None, client_addr=("192.0.2.1", 5000), real_ip=None):
     headers = [(b"x-forwarded-for", xff.encode())] if xff is not None else []
+    if real_ip is not None:
+        headers.append((b"x-real-ip", real_ip.encode()))
     return Request({"type": "http", "method": "GET", "path": "/", "headers": headers, "client": client_addr})
 
 
 class TestGetClientIp:
+    def test_prefers_railway_real_ip(self):
+        assert m.get_client_ip(_request("6.6.6.6, 10.0.0.1", real_ip=" 203.0.113.9 ")) == "203.0.113.9"
+
+    def test_empty_real_ip_falls_back(self):
+        assert m.get_client_ip(_request("203.0.113.5", real_ip="")) == "203.0.113.5"
+
     def test_uses_rightmost_forwarded_entry(self):
         # Leftmost entries are supplied by the client and can be forged
         assert m.get_client_ip(_request("6.6.6.6, 10.0.0.1, 203.0.113.5")) == "203.0.113.5"

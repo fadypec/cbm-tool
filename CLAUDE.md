@@ -113,7 +113,8 @@ Key endpoints:
 - `GET /metrics` — request counters (requires X-Review-Key)
 
 Security: CSP, X-Frame-Options, HSTS-compatible headers via SecurityHeadersMiddleware.
-Rate limiting via slowapi (reads X-Forwarded-For rightmost entry behind Railway proxy);
+Rate limiting via slowapi, keyed on Railway's X-Real-IP header (rightmost X-Forwarded-For
+only as a fallback: on Railway it is not one stable value per visitor);
 the three cached map layers allow 120/min per address. Ten wrong review keys from
 one address lock it out for 15 minutes. Request bodies over 10 KB get 413.
 The pool asks for a 10 s statement_timeout (DB_STATEMENT_TIMEOUT_MS).
