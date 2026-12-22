@@ -18,6 +18,7 @@ import datetime
 import decimal
 import functools
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -544,12 +545,16 @@ def get_client_ip(request: Request) -> str:
     """Return the visitor's address, which every per-visitor limit counts by.
 
     Railway's edge sends the visitor's address in X-Real-IP (its documented
-    header). The rightmost X-Forwarded-For entry is not stable on Railway: a
+    header), trusted only when running on Railway. The rightmost
+    X-Forwarded-For entry is not stable on Railway: a
     live test in December 2026 showed limits keyed on it were never reached,
     so it is only a fallback for other hosts."""
-    real_ip = request.headers.get("X-Real-IP", "").strip()
-    if real_ip:
-        return real_ip
+    if os.environ.get("RAILWAY_ENVIRONMENT"):
+        real_ip = request.headers.get("X-Real-IP", "").strip()
+        try:
+            return str(ipaddress.ip_address(real_ip))
+        except ValueError:
+            pass  # missing or not an address: fall back below
     xff = request.headers.get("X-Forwarded-For")
     if xff:
         # Rightmost entry is the one added by the trusted reverse proxy
