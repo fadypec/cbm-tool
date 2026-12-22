@@ -548,3 +548,61 @@ class TestNaturalQueryLogging:
         r = _post_nq(c, "anthrax labs", '["facility_search"]')
         assert r.status_code == 200
         assert r.json()["query_type"] == "unknown"
+
+
+# ── Reviewer notes are visible to the reviewer only ─────────────────────────
+
+
+def _entity_rows(pool):
+    from tests.test_api import _setup_cursor
+
+    cur = _setup_cursor(pool)
+    cur.fetchone.return_value = {
+        "canonical_facility_id": "DEU_001",
+        "canonical_name": "Example",
+        "country_iso3": "DEU",
+        "all_names": ["Example"],
+        "years_declared": [2024],
+        "latest_containment": "BSL-3",
+        "latest_area_m2": 100,
+        "country_name": "Germany",
+    }
+    cur.fetchall.return_value = [
+        {
+            "year": 2024,
+            "document_id": 1,
+            "facility_name": "Example",
+            "source_url": None,
+            "flagged_for_review": True,
+            "flag_note": "internal reviewer note",
+        }
+    ]
+
+
+class TestReviewNotesPrivate:
+    def test_public_visitor_sees_no_flag_or_note(self, client):
+        c, pool = client
+        _entity_rows(pool)
+        r = c.get("/api/entity/DEU_001")
+        assert r.status_code == 200
+        rec = r.json()["year_records"][0]
+        assert "flag_note" not in rec
+        assert "flagged_for_review" not in rec
+        assert "internal reviewer note" not in r.text
+
+    def test_wrong_key_sees_no_note(self, client):
+        c, pool = client
+        _entity_rows(pool)
+        r = c.get("/api/entity/DEU_001", headers={"X-Review-Key": "wrong"})
+        assert r.status_code == 200
+        assert "internal reviewer note" not in r.text
+
+    def test_reviewer_sees_flag_and_note_uncached(self, client):
+        c, pool = client
+        _entity_rows(pool)
+        r = c.get("/api/entity/DEU_001", headers={"X-Review-Key": "test-review-key"})
+        assert r.status_code == 200
+        rec = r.json()["year_records"][0]
+        assert rec["flagged_for_review"] is True
+        assert rec["flag_note"] == "internal reviewer note"
+        assert r.headers["cache-control"] == "private, no-store"

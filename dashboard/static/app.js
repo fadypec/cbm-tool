@@ -185,6 +185,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // Review queue badge: non-critical, fire-and-forget
         refreshReviewBadge().catch(() => {});
+        updateReviewerUI();
     } catch (e) {
         console.error('Init failed:', e);
         document.getElementById('country-list').innerHTML =
@@ -1780,7 +1781,11 @@ async function showEntityModal(entityId) {
     _showModalWithFocus(entityModal);
 
     try {
-        const data = await api(`/api/entity/${encodeURIComponent(entityId)}`);
+        // A signed-in reviewer's request carries the key, so the server adds the
+        // review flags and notes; everyone else gets the record without them.
+        const reviewKey = sessionStorage.getItem(REVIEW_KEY_STORAGE);
+        const data = await api(`/api/entity/${encodeURIComponent(entityId)}`,
+            reviewKey ? { headers: { 'X-Review-Key': reviewKey } } : {});
         renderEntityModal(data);
     } catch (e) {
         console.error(`Facility ${entityId} failed:`, e);
@@ -1822,7 +1827,10 @@ function renderEntityModal(data) {
             ['MoD funded',          rec.mod_funded != null ? (rec.mod_funded ? 'Yes' : 'No') : null],
             ['Agents / activities', rec.agents_summary],
         ].filter(([, v]) => v);
-        const flagUI = rec.flagged_for_review
+        // Flags and notes are for the reviewer only: the server leaves them out for
+        // everyone else, and the buttons appear only after reviewer sign-in.
+        const flagUI = !isReviewer() ? ''
+            : rec.flagged_for_review
             ? `<span class="badge-tint badge-warn">Flagged for review${rec.flag_note ? ': ' + esc(rec.flag_note) : ''}</span>
                <button class="btn-secondary btn-small" data-action="unflag-facility" data-entity-id="${esc(data.canonical_facility_id)}" data-year="${esc(rec.year)}">Unflag</button>`
             : `<button class="btn-secondary btn-small" data-action="flag-facility" data-entity-id="${esc(data.canonical_facility_id)}" data-year="${esc(rec.year)}">Flag for review</button>`;
@@ -2361,6 +2369,50 @@ function getWriteKey() {
         sessionStorage.setItem(REVIEW_KEY_STORAGE, key);
     }
     return key;
+}
+
+/** True once a review key has been entered this browser session. */
+function isReviewer() {
+    return !!sessionStorage.getItem(REVIEW_KEY_STORAGE);
+}
+
+/** Show the reviewer sign-in button's current state in the About dialog. */
+function updateReviewerUI() {
+    const btn = document.getElementById('reviewer-sign-in');
+    const status = document.getElementById('reviewer-status');
+    if (btn) btn.textContent = isReviewer() ? 'Reviewer sign out' : 'Reviewer sign in';
+    if (status && !isReviewer()) status.textContent = '';
+}
+
+/** About dialog button: sign in with the review key (checked against the
+ *  server), or sign out, which forgets the key and hides the review tools. */
+async function toggleReviewerSignIn() {
+    const status = document.getElementById('reviewer-status');
+    if (isReviewer()) {
+        clearWriteKey();
+        const btn = document.getElementById('navbar-review');
+        if (btn) btn.hidden = true;
+        updateReviewerUI();
+        if (status) status.textContent = 'Signed out.';
+        return;
+    }
+    const key = getWriteKey();
+    if (key === null) return;
+    try {
+        const rows = await authedGet('/api/flagged');
+        if (rows === null) {
+            if (status) status.textContent = 'That key was not accepted.';
+        } else {
+            if (status) status.textContent = 'Signed in as reviewer for this browser session.';
+            const btn = document.getElementById('navbar-review');
+            if (btn) btn.hidden = false;
+            refreshReviewBadge();
+        }
+    } catch (e) {
+        console.error('Reviewer sign-in failed:', e);
+        if (status) status.textContent = 'Sign-in is unavailable right now. Please try again in a minute.';
+    }
+    updateReviewerUI();
 }
 
 /**
@@ -3695,6 +3747,9 @@ function initEventDelegation() {
                 break;
             case 'show-review-queue':
                 showReviewQueue();
+                break;
+            case 'reviewer-sign-in':
+                toggleReviewerSignIn();
                 break;
             case 'toggle-year-play':
                 toggleYearPlay();

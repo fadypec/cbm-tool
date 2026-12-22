@@ -184,6 +184,23 @@ def require_review_key(request: Request, x_review_key: str | None = Header(defau
     _review_lockout.record_success(address)
 
 
+def _is_reviewer(request: Request, x_review_key: str | None) -> bool:
+    """True when the request carries the right review key. No key means a public
+    visitor (not counted as a failure); a wrong key counts towards the lockout,
+    exactly as on the protected endpoints, and is treated as a public visitor."""
+    if not x_review_key:
+        return False
+    try:
+        require_review_key(request, x_review_key)
+    except HTTPException:
+        return False
+    return True
+
+
+# Review flags and reviewers' notes are internal: only the reviewer sees them.
+_REVIEW_FIELDS = ("flagged_for_review", "flag_note")
+
+
 # ── Connection pool ──────────────────────────────────────────────────────────
 
 _pool: psycopg2.pool.ThreadedConnectionPool | None = None
@@ -1487,7 +1504,8 @@ def api_search(
 
 @app.get("/api/entity/{entity_id}", summary="Full history for one canonical facility")
 @limiter.limit("60/minute")
-def api_entity(request: Request, entity_id: str):
+def api_entity(request: Request, entity_id: str, x_review_key: str | None = Header(default=None)):
+    reviewer = _is_reviewer(request, x_review_key)
     with cursor() as cur:
         cur.execute(
             """
@@ -1546,7 +1564,15 @@ def api_entity(request: Request, entity_id: str):
         )
         fac["year_records"] = [dict(r) for r in cur.fetchall()]
 
-    return _json(fac)
+    if not reviewer:
+        for rec in fac["year_records"]:
+            for field in _REVIEW_FIELDS:
+                rec.pop(field, None)
+        return _json(fac)
+    # The reviewer's copy carries the notes: never store it in a shared cache.
+    response = _json(fac)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 # ── FEATURE 4: /api/map/compliance/{form} ─────────────────────────────────────
