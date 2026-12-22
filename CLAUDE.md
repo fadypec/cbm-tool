@@ -38,8 +38,8 @@ bash scripts/annual_update.sh
 uvicorn api.main:app --port 8000 --reload
 # Then open http://localhost:8000
 
-# Tests
-pytest tests/test_api.py -v
+# Tests (mocked database: no PostgreSQL needed)
+pytest tests -q
 ```
 
 ## Architecture
@@ -50,12 +50,13 @@ cbm-tool/
 │   ├── dedup_entities.py   entity merges keyed on 05's IDs (only after 06 --full)
 │   └── annual_update.sh    interactive pipeline runner for annual updates
 ├── api/
-│   └── main.py       FastAPI app: REST endpoints + serves dashboard/
+│   ├── main.py       FastAPI app: REST endpoints + serves dashboard/
+│   └── bwc_membership.json  BWC signatories / non-parties shown on the map (review yearly)
 ├── dashboard/
 │   ├── index.html
 │   └── static/       app.js, style.css, countries.geojson (choropleth base)
 ├── db/
-│   └── migrations/   001–018 SQL migrations (applied via db/migrate.sh)
+│   └── migrations/   001–026 SQL migrations (applied via db/migrate.sh)
 ├── data/
 │   ├── raw_pdfs/
 │   ├── extracted_text/
@@ -106,24 +107,33 @@ Key endpoints:
 - `GET /api/search?q=` — facility search (max 400 chars)
 - `GET /api/entity/{id}` — canonical facility history
 - `POST /api/natural-query` — AI facility search (rate-limited 10/min)
+- `GET /api/bwc-membership` — signatories / non-parties, read from `api/bwc_membership.json`
 - `POST /api/entity/{id}/flag/{year}` — flag for review (requires X-Review-Key)
 - `GET /api/flagged` — review queue (requires X-Review-Key)
+- `GET /metrics` — request counters (requires X-Review-Key)
 
 Security: CSP, X-Frame-Options, HSTS-compatible headers via SecurityHeadersMiddleware.
-Rate limiting via slowapi (reads X-Forwarded-For rightmost entry behind Railway proxy).
+Rate limiting via slowapi (reads X-Forwarded-For rightmost entry behind Railway proxy);
+the three cached map layers allow 120/min per address. Ten wrong review keys from
+one address lock it out for 15 minutes. Request bodies over 10 KB get 413.
+The pool asks for a 10 s statement_timeout (DB_STATEMENT_TIMEOUT_MS).
+The response cache is keyed on the parameters each endpoint uses and capped at 64 entries.
+AI-search questions are not written to the log (only their length and classified type).
 Docs disabled in production (set ENVIRONMENT=dev to enable /api/docs).
 
 ## Database (PostgreSQL 17 + PostGIS)
 
-9 tables: `documents`, `facilities`, `facility_years`, `vaccine_facility_years`,
-`defence_programmes`, `defence_facilities`, `past_programmes`, `legislation`,
-`form_compliance`.
+12 data tables: `documents`, `facilities`, `facility_years`, `vaccine_facilities`,
+`vaccine_facility_years`, `defence_programmes`, `defence_facilities`,
+`defence_entities`, `past_programmes`, `legislation`, `form_compliance`,
+`outbreaks` (Form B; not served by the API), plus `schema_migrations`
+(created by db/migrate.sh to record applied migrations).
 
 Geom columns on `facility_years` + `defence_facilities` (EPSG:4326, Nominatim geocoding).
 Script 06 is incremental by default: it adds only documents missing from the DB,
 matching new rows to existing entities by name (05's fuzzy rules) or giving them
 fresh IDs that never reuse retired ones. Existing rows, the manual corrections in
-migrations 014–018, entity merges and geocodes are never touched. `--full` rebuilds
+migrations (014–018, 024, 026), entity merges and geocodes are never touched. `--full` rebuilds
 from the CSVs and reverts all of that (geocodes restored by document + facility name).
 
 Entity resolution: Union-Find within-country on `facility_name` using rapidfuzz
@@ -162,7 +172,10 @@ DATABASE_URL="$SUPABASE_URL" bash db/migrate.sh
 
 Leaflet 1.9 + Bootstrap 5 (CDN), plain JS (no build step).
 Choropleth loaded from `/static/countries.geojson`.
-BSL colours: 4=#c0392b, 3=#e67e22, 2=#f39c12, 1=#27ae60, unknown=#95a5a6.
+Colours: CLTR design-system tokens, set once per theme as named variables at the top of
+`static/style.css` (no colours in app.js). BSL levels are an ordered light-to-dark ramp,
+BSL-4 larger and ringed; defence markers are squares, vaccine markers diamonds.
+Fonts: Google substitutes imported at the top of style.css (allowed in the CSP in api/main.py).
 Choropleth styles are module-level constants (CHORO_STYLE_*) in app.js.
 
 ## Extraction model

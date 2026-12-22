@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# The jobs only read the code; the token needs no write access.
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -43,3 +47,19 @@ jobs:
 
       - name: Run tests with coverage
         run: pytest tests/ -v --cov=api --cov-report=term-missing --cov-fail-under=80
+
+  audit:
+    # Fails when a pinned server package has a published vulnerability.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit
+        run: pip install pip-audit
+
+      - name: Check server dependencies for known vulnerabilities
+        run: pip-audit -r requirements-api.txt

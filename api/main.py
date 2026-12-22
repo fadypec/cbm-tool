@@ -98,15 +98,90 @@ ENVIRONMENT = os.getenv("ENVIRONMENT", "production")
 REVIEW_API_KEY: str | None = os.getenv("REVIEW_API_KEY")
 
 
-def require_review_key(x_review_key: str | None = Header(default=None)) -> None:
+class _FailureLockout:
+    """Per-address lockout after repeated wrong review keys.
+
+    `max_failures` wrong keys inside one `lockout_seconds` window lock the
+    address out for `lockout_seconds`. slowapi's limits cannot do this: they
+    are counted inside the endpoint wrapper, which never runs when the key
+    dependency has already answered 401. In-memory, so it resets on restart."""
+
+    def __init__(self, max_failures: int = 10, lockout_seconds: int = 15 * 60, max_tracked: int = 10_000):
+        self.max_failures = max_failures
+        self.lockout_seconds = lockout_seconds
+        self._max_tracked = max_tracked
+        # address -> [failure count, window start, locked until (0 = not locked)]
+        self._state: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def retry_after(self, address: str) -> int:
+        """Seconds the address must still wait, or 0 if it is not locked out."""
+        now = _time.time()
+        with self._lock:
+            state = self._state.get(address)
+            if state is None:
+                return 0
+            if state[2] > now:
+                return max(1, int(state[2] - now))
+            if state[2] or now - state[1] >= self.lockout_seconds:
+                del self._state[address]  # lockout served, or failure window expired
+            return 0
+
+    def record_failure(self, address: str) -> None:
+        now = _time.time()
+        with self._lock:
+            state = self._state.get(address)
+            if state is None or now - state[1] >= self.lockout_seconds:
+                if len(self._state) >= self._max_tracked:
+                    self._prune(now)
+                state = self._state[address] = [0, now, 0.0]
+            state[0] += 1
+            if state[0] >= self.max_failures:
+                state[2] = now + self.lockout_seconds
+
+    def record_success(self, address: str) -> None:
+        with self._lock:
+            self._state.pop(address, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._state.clear()
+
+    def _prune(self, now: float) -> None:
+        """Bound memory: drop finished entries, then the oldest if still full."""
+        for addr in [a for a, s in self._state.items() if max(s[2], s[1] + self.lockout_seconds) <= now]:
+            del self._state[addr]
+        while len(self._state) >= self._max_tracked:
+            del self._state[next(iter(self._state))]
+
+
+_review_lockout = _FailureLockout(max_failures=10, lockout_seconds=15 * 60)
+
+
+def require_review_key(request: Request, x_review_key: str | None = Header(default=None)) -> None:
     """FastAPI dependency: rejects requests missing or presenting the wrong key.
-    Fails closed — if REVIEW_API_KEY is not configured, the endpoint is disabled."""
+    Fails closed — if REVIEW_API_KEY is not configured, the endpoint is disabled.
+    Ten wrong keys from one address lock that address out for 15 minutes; while
+    locked out even the right key is refused, so guessing cannot continue."""
     if not REVIEW_API_KEY:
         raise HTTPException(status_code=503, detail="Review queue not configured on this server")
-    # Constant-time comparison to prevent timing attacks on API key
-    if not (x_review_key and secrets.compare_digest(x_review_key, REVIEW_API_KEY)):
+    address = get_client_ip(request)
+    wait = _review_lockout.retry_after(address)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many wrong review keys from this address. Try again in {-(-wait // 60)} minutes.",
+            headers={"Retry-After": str(wait)},
+        )
+    if not x_review_key:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-Review-Key")
+    # Constant-time comparison to prevent timing attacks on API key.
+    # Compared as bytes: compare_digest raises on non-ASCII str input.
+    if not secrets.compare_digest(x_review_key.encode("utf-8"), REVIEW_API_KEY.encode("utf-8")):
+        _review_lockout.record_failure(address)
         logger.warning("Review endpoint called with invalid key")
         raise HTTPException(status_code=401, detail="Invalid or missing X-Review-Key")
+    _review_lockout.record_success(address)
 
 
 # ── Connection pool ──────────────────────────────────────────────────────────
@@ -122,6 +197,36 @@ _POOL_WAIT_SECONDS = 10
 # trip per request.
 _IDLE_PING_SECONDS = 60
 _conn_last_used: dict[int, float] = {}
+# Ask Postgres to cancel any statement that runs longer than this, so one slow
+# query cannot hold a pooled connection indefinitely. 0 disables.
+_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "10000"))
+
+
+def _make_pool(minconn: int, maxconn: int) -> psycopg2.pool.ThreadedConnectionPool:
+    """Create the connection pool, asking for a per-statement timeout.
+
+    The timeout travels as a connection start-up option. Some connection
+    poolers refuse start-up options, so if the first connection is refused the
+    pool is built without it rather than taking the site down, and a warning
+    says so. A pooler may also accept the option and ignore it; the dependable
+    place for the timeout is on the database role itself (ALTER ROLE ... SET
+    statement_timeout)."""
+    kwargs = {
+        # TCP keepalives let the OS detect connections dropped by the pooler
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 3,
+    }
+    # Never override start-up options the connection string already carries
+    if _STATEMENT_TIMEOUT_MS > 0 and "options=" not in DB_URL:
+        try:
+            return psycopg2.pool.ThreadedConnectionPool(
+                minconn, maxconn, DB_URL, options=f"-c statement_timeout={_STATEMENT_TIMEOUT_MS}", **kwargs
+            )
+        except psycopg2.OperationalError as exc:
+            logger.warning("Connecting with a statement_timeout option failed (%s); retrying without it", exc)
+    return psycopg2.pool.ThreadedConnectionPool(minconn, maxconn, DB_URL, **kwargs)
 
 
 @asynccontextmanager
@@ -130,16 +235,7 @@ async def lifespan(app: FastAPI):
     # Allow overriding pool bounds via env vars for tuning under load
     _pool_min = int(os.getenv("DB_POOL_MIN", "1"))
     _pool_max = int(os.getenv("DB_POOL_MAX", "10"))
-    _pool = psycopg2.pool.ThreadedConnectionPool(
-        _pool_min,
-        _pool_max,
-        DB_URL,
-        # TCP keepalives let the OS detect connections dropped by the pooler
-        keepalives=1,
-        keepalives_idle=30,
-        keepalives_interval=10,
-        keepalives_count=3,
-    )
+    _pool = _make_pool(_pool_min, _pool_max)
     _pool_sem = threading.BoundedSemaphore(_pool_max)
     logger.info("DB pool initialised (%d–%d connections)", _pool_min, _pool_max)
     if DB_URL and "sslmode" not in DB_URL and "localhost" not in DB_URL:
@@ -278,56 +374,102 @@ def _json(data) -> JSONResponse:
     return _RawJSONResponse(_dumps(data))
 
 
+# ── Search text ──────────────────────────────────────────────────────────────
+
+
+def _like_contains(term: str) -> str:
+    """Build a LIKE/ILIKE "contains" pattern that matches `term` literally.
+
+    % and _ are wildcards in LIKE, so a search for "100%" or "sars_cov" would
+    otherwise match far more than was typed (and a bare "%" matches every row).
+    Backslash is PostgreSQL's default LIKE escape character."""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 # ── In-memory cache ──────────────────────────────────────────────────────────
 
 
 class _Cache:
-    """Simple TTL cache for expensive read-only queries."""
+    """Small TTL cache for expensive read-only queries.
 
-    def __init__(self, ttl: int = 3600):
+    Bounded: expired entries are dropped, and at `max_entries` the oldest entry
+    is evicted, so the cache cannot grow without limit whatever keys arrive."""
+
+    def __init__(self, ttl: int = 3600, max_entries: int = 64):
         self._store: dict[str, tuple[float, Any]] = {}
         self._ttl = ttl
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
 
     def get(self, key: str) -> Any | None:
-        entry = self._store.get(key)
-        if entry and _time.time() - entry[0] < self._ttl:
-            return entry[1]
-        return None
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            if _time.time() - entry[0] < self._ttl:
+                return entry[1]
+            del self._store[key]
+            return None
 
     def set(self, key: str, value: Any) -> None:
-        self._store[key] = (_time.time(), value)
+        now = _time.time()
+        with self._lock:
+            # Re-insert so dict order is oldest-written first
+            self._store.pop(key, None)
+            for stale in [k for k, (ts, _) in self._store.items() if now - ts >= self._ttl]:
+                del self._store[stale]
+            while len(self._store) >= self._max_entries:
+                del self._store[next(iter(self._store))]
+            self._store[key] = (now, value)
 
     def clear(self) -> None:
-        self._store.clear()
+        with self._lock:
+            self._store.clear()
+
+    def __len__(self) -> int:
+        return len(self._store)
 
 
-_cache = _Cache(ttl=3600)
+# Every legitimate key fits with room to spare: 3 fixed summaries, 7 per-form
+# compliance tables, 7 parameterless cached endpoints and /api/changes/notable
+# for min_years 1–30 (47 in all).
+_cache = _Cache(ttl=3600, max_entries=64)
 
 # Browser cache lifetime for cached read-only endpoints. Data only changes on
 # an (annual) database reload, so this is short purely to bound staleness.
 _BROWSER_MAX_AGE = 600
 
 
-def _cached_endpoint(func):
-    """Cache an endpoint's serialised response body (keyed by path + query) and
-    serve it with Cache-Control and an ETag, answering If-None-Match with 304.
-    Only for endpoints whose output doesn't depend on review flags or auth."""
+def _cached_endpoint(*key_params: str):
+    """Cache an endpoint's serialised response body and serve it with
+    Cache-Control and an ETag, answering If-None-Match with 304.
+    Only for endpoints whose output doesn't depend on review flags or auth.
 
-    @functools.wraps(func)
-    def wrapper(request: Request, *args, **kwargs):
-        key = f"resp:{request.url.path}?{request.url.query}"
-        entry = _cache.get(key)
-        if entry is None:
-            body = func(request, *args, **kwargs).body
-            entry = (body, '"' + hashlib.sha1(body, usedforsecurity=False).hexdigest()[:16] + '"')
-            _cache.set(key, entry)
-        body, etag = entry
-        headers = {"Cache-Control": f"public, max-age={_BROWSER_MAX_AGE}", "ETag": etag}
-        if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers=headers)
-        return _RawJSONResponse(body, headers=headers)
+    The cache key is the endpoint plus the validated values of `key_params`
+    (the parameters the endpoint really uses), never the raw query string:
+    junk such as ?x=123 must not create new entries or skip the cache."""
 
-    return wrapper
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(request: Request, *args, **kwargs):
+            key = f"resp:{func.__name__}"
+            if key_params:
+                key += "?" + "&".join(f"{p}={kwargs[p]}" for p in key_params)
+            entry = _cache.get(key)
+            if entry is None:
+                body = func(request, *args, **kwargs).body
+                entry = (body, '"' + hashlib.sha1(body, usedforsecurity=False).hexdigest()[:16] + '"')
+                _cache.set(key, entry)
+            body, etag = entry
+            headers = {"Cache-Control": f"public, max-age={_BROWSER_MAX_AGE}", "ETag": etag}
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers=headers)
+            return _RawJSONResponse(body, headers=headers)
+
+        return wrapper
+
+    return decorator
 
 
 # ── In-memory metrics ─────────────────────────────────────────────────────────
@@ -392,10 +534,61 @@ def get_client_ip(request: Request) -> str:
 
 
 # Every DB-backed route sets an explicit @limiter.limit (60/minute by default,
-# 20/minute for heavy GeoJSON dumps, 10/minute for the AI endpoint).
+# 120/minute for the cached map layers, 10/minute for the AI endpoint).
 # slowapi's default_limits only apply via SlowAPIMiddleware, which would also
 # throttle static assets, so limits are per-route instead; a test enforces it.
 limiter = Limiter(key_func=get_client_ip)
+
+# The three map layers load on every page view and are served from the response
+# cache, so the limit is sized for a room of people behind one address (a
+# workshop or a live demonstration) rather than to protect the database.
+_MAP_RATE_LIMIT = "120/minute"
+
+# No endpoint takes more than a short JSON body (a 400-character question or a
+# review note), so anything larger is refused before it is read into memory.
+_MAX_BODY_BYTES = 10 * 1024
+
+
+class BodySizeLimitMiddleware:
+    """Refuse request bodies over `max_bytes` with 413.
+
+    Checks Content-Length up front, and also counts the bytes actually received
+    so a chunked upload with no Content-Length cannot slip past."""
+
+    def __init__(self, app, max_bytes: int = _MAX_BODY_BYTES):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None:
+            try:
+                too_large = int(declared) > self.max_bytes
+            except ValueError:
+                too_large = True
+            if too_large:
+                await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
+                return
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    # Raised while the route reads the body, so FastAPI's own
+                    # exception handling turns it into the 413 response.
+                    raise HTTPException(status_code=413, detail="Request body too large")
+            return message
+
+        await self.app(scope, limited_receive, send)
+
 
 app = FastAPI(
     title="CBM Lens",
@@ -448,11 +641,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             f"script-src 'self' {_CDN_SOURCES} https://cloud.umami.is/script.js; "
-            f"style-src 'self' 'unsafe-inline' {_CDN_SOURCES}; "
+            # fonts.googleapis.com / fonts.gstatic.com: the substitute CLTR fonts imported at
+            # the top of dashboard/static/style.css. Drop both when the site serves its own fonts.
+            f"style-src 'self' 'unsafe-inline' {_CDN_SOURCES} https://fonts.googleapis.com; "
             # Map tiles, plus Leaflet's marker/layer icons referenced by its CSS
             "img-src 'self' data: https://server.arcgisonline.com https://unpkg.com/leaflet@1.9.4/; "
             "connect-src 'self' https://cloud.umami.is https://gateway.umami.is; "
-            "font-src 'self' https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/; "
+            "font-src 'self' https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/ https://fonts.gstatic.com; "
             "object-src 'none'; base-uri 'self'; form-action 'self'; "
             "frame-ancestors 'none';"
         )
@@ -475,16 +670,32 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+# Added first so it sits innermost: its 413 still gets the security headers,
+# trace ID and metrics from the middleware added after it.
+app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 # Gzip compress API responses and static files. Level 6 rather than the default
 # 9: compression runs on the event loop, and 9 costs far more CPU for ~1% less size.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 
+# A caller-supplied request ID is echoed in a response header and may be
+# written to logs, so only a short, plain token is accepted.
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _trace_id_for(request: Request) -> str:
+    """The caller's X-Request-ID if it is short and plain, else a fresh ID."""
+    supplied = request.headers.get("X-Request-ID")
+    if supplied and _REQUEST_ID_RE.fullmatch(supplied):
+        return supplied
+    return uuid.uuid4().hex[:8]
+
+
 @app.middleware("http")
 async def trace_id_middleware(request: Request, call_next):
     """Attach a short trace ID to every request for log correlation."""
-    trace_id = request.headers.get("X-Request-ID", uuid.uuid4().hex[:8])
+    trace_id = _trace_id_for(request)
     request.state.trace_id = trace_id
     response = await call_next(request)
     response.headers["X-Trace-ID"] = trace_id
@@ -521,8 +732,9 @@ def health():
 
 @app.get("/metrics", include_in_schema=False)
 @limiter.limit("60/minute")
-def app_metrics(request: Request):
-    """Lightweight request metrics (no Prometheus dependency)."""
+def app_metrics(request: Request, _key: None = Depends(require_review_key)):
+    """Lightweight request metrics (no Prometheus dependency).
+    Operational detail, so it needs the review key like the review queue."""
     return _json(_metrics.snapshot())
 
 
@@ -541,36 +753,35 @@ def ready(request: Request):
 
 # ── /api/bwc-membership ──────────────────────────────────────────────────────
 
-# BWC membership status for countries not in the submitting-countries list.
+_ISO3_RE = re.compile(r"^[A-Z]{3}$")
+
+# BWC membership status for countries that are not ordinary States Parties with
+# public submissions. Any country not listed is treated as a State Party.
 # "restricted"  — submits to the ISU but data is not publicly released
 # "signatory"   — signed but not ratified the BWC
 # "non_party"   — neither signed nor ratified
-# Last verified: 2025-01  Source: https://disarmament.unoda.org/wmd/bio/
-_BWC_MEMBERSHIP: dict[str, str] = {
-    # Restricted — data submitted but not public
-    "CHN": "restricted",
-    "FRA": "restricted",
-    "RUS": "restricted",
-    "IND": "restricted",
-    # Signatories (signed, not ratified)
-    "EGY": "signatory",
-    "HTI": "signatory",
-    "SOM": "signatory",
-    "SYR": "signatory",
-    # Non-parties
-    "TCD": "non_party",
-    "COM": "non_party",
-    "DJI": "non_party",
-    "ERI": "non_party",
-    "ISR": "non_party",
-    "FSM": "non_party",
-    "NAM": "non_party",
-    "SSD": "non_party",
-    "TUV": "non_party",
-}
+# The list, its source address and the date it was last checked live in
+# api/bwc_membership.json so they can be reviewed each year without touching
+# code (scripts/annual_update.sh prints a reminder).
+_BWC_MEMBERSHIP_FILE = Path(__file__).resolve().parent / "bwc_membership.json"
+_BWC_STATUSES = frozenset({"restricted", "signatory", "non_party"})
 
 
-_ISO3_RE = re.compile(r"^[A-Z]{3}$")
+def _load_bwc_membership(path: Path = _BWC_MEMBERSHIP_FILE) -> dict:
+    """Read and validate the membership data file. Raises at start-up on a
+    malformed file rather than serving a wrong map."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for field in ("source", "last_checked", "membership"):
+        if not data.get(field):
+            raise ValueError(f"{path.name}: missing '{field}'")
+    bad = {k: v for k, v in data["membership"].items() if not _ISO3_RE.match(k) or v not in _BWC_STATUSES}
+    if bad:
+        raise ValueError(f"{path.name}: invalid membership entries {bad}")
+    return data
+
+
+_BWC_DATA = _load_bwc_membership()
+_BWC_MEMBERSHIP: dict[str, str] = _BWC_DATA["membership"]
 
 
 def _validate_iso3(iso3: str) -> str:
@@ -585,8 +796,8 @@ def _validate_iso3(iso3: str) -> str:
 @limiter.limit("60/minute")
 def api_bwc_membership(request: Request):
     return {
-        "last_updated": "2025-01",
-        "source": "https://disarmament.unoda.org/wmd/bio/",
+        "last_updated": _BWC_DATA["last_checked"],
+        "source": _BWC_DATA["source"],
         "membership": _BWC_MEMBERSHIP,
     }
 
@@ -980,8 +1191,8 @@ def api_country_past_programmes(request: Request, iso3: str):
 
 
 @app.get("/api/map/facilities", summary="GeoJSON: all geocoded Form A1 facility-year records")
-@limiter.limit("20/minute")  # Large payload — lower cap to limit bandwidth abuse
-@_cached_endpoint
+@limiter.limit(_MAP_RATE_LIMIT)
+@_cached_endpoint()
 def api_map_facilities(request: Request):
     """Returns one feature per geocoded facility-year (all years).
     Client-side year filtering applies to this dataset."""
@@ -1041,8 +1252,8 @@ def api_map_facilities(request: Request):
 
 
 @app.get("/api/map/defence", summary="GeoJSON: all geocoded Form A2 defence facility records")
-@limiter.limit("20/minute")
-@_cached_endpoint
+@limiter.limit(_MAP_RATE_LIMIT)
+@_cached_endpoint()
 def api_map_defence(request: Request):
     with cursor() as cur:
         cur.execute("""
@@ -1094,8 +1305,8 @@ def api_map_defence(request: Request):
 
 
 @app.get("/api/map/vaccines", summary="GeoJSON: all geocoded Form G vaccine facility records")
-@limiter.limit("20/minute")
-@_cached_endpoint
+@limiter.limit(_MAP_RATE_LIMIT)
+@_cached_endpoint()
 def api_map_vaccines(request: Request):
     with cursor() as cur:
         cur.execute("""
@@ -1194,7 +1405,7 @@ def api_search(
     Returns match_type ('name' or 'activity') and an activity_snippet when the
     match was found in the activity field rather than the facility name."""
     with cursor() as cur:
-        like = f"%{q}%"
+        like = _like_contains(q)
         cur.execute(
             """
             WITH country_names AS (
@@ -1387,7 +1598,7 @@ def api_map_compliance_form(request: Request, form: str):
 
 @app.get("/api/stats/timeline", summary="Global longitudinal trends by year")
 @limiter.limit("30/minute")
-@_cached_endpoint
+@_cached_endpoint()
 def api_stats_timeline(request: Request):
     """Returns per-year counts of facility-years, BSL-4 facility-years, and submitting countries."""
     with cursor() as cur:
@@ -1427,7 +1638,7 @@ def api_stats_timeline(request: Request):
 
 @app.get("/api/changes/notable", summary="Notable year-on-year changes at long-established facilities")
 @limiter.limit("30/minute")
-@_cached_endpoint
+@_cached_endpoint("min_years")
 def api_changes_notable(
     request: Request,
     min_years: int = Query(
@@ -1597,7 +1808,7 @@ PATHOGEN_TERMS: list[tuple[str, str]] = [
 
 @app.get("/api/pathogens/frequency", summary="Count of unique research facilities per declared organism")
 @limiter.limit("30/minute")
-@_cached_endpoint
+@_cached_endpoint()
 def api_pathogens_frequency(request: Request):
     """Returns a sorted list of pathogen/organism mentions with counts of distinct facilities
     (canonical_facility_id) that have declared work with each organism in Form A1 submissions."""
@@ -1714,17 +1925,15 @@ When the query mentions a region (e.g. "in Europe", "Asia Pacific countries"), i
 Return only valid JSON. No explanation outside the JSON."""
 
 
-_NQ_BLOCKED = frozenset({"union", "select", "insert", "update", "delete", "drop", "--", "/*", "*/"})
-
-
 def _nq_clean_list(val, max_items=10, max_term_len=100):
-    """Validate and clamp a list field from Claude's classification output."""
+    """Validate and clamp a list field from Claude's classification output.
+
+    Only length and count are limited. Terms reach the database solely as bound
+    parameters, so there is no word blocklist: one would silently drop real
+    search terms such as "Select Agents"."""
     if not isinstance(val, list):
         return []
-    cleaned = [str(t)[:max_term_len] for t in val[:max_items] if isinstance(t, str)]
-    # Filter out SQL injection keywords
-    cleaned = [t for t in cleaned if not any(b in t.lower() for b in _NQ_BLOCKED)]
-    return cleaned[:max_items]
+    return [str(t)[:max_term_len] for t in val[:max_items] if isinstance(t, str)]
 
 
 def _nq_clean_int(val, lo=1988, hi=2030):
@@ -1914,7 +2123,7 @@ def _nq_facility_search(*, countries, organisms, keywords, bsl, **_kw):
     term_matches: list[str] = []
     term_params: list = []
     for term in terms:
-        like = f"%{term}%"
+        like = _like_contains(term)
         term_matches.append(
             "(f.canonical_name ILIKE %s OR EXISTS ("
             "SELECT 1 FROM facility_years fy2 "
@@ -1927,7 +2136,7 @@ def _nq_facility_search(*, countries, organisms, keywords, bsl, **_kw):
         a1_params.extend(term_params)
 
     for level in bsl:
-        like = f"%{level}%"
+        like = _like_contains(level)
         a1_conditions.append(
             "EXISTS (SELECT 1 FROM facility_years fy3 "
             "WHERE fy3.canonical_facility_id = f.canonical_facility_id "
@@ -1983,7 +2192,7 @@ def _nq_facility_search(*, countries, organisms, keywords, bsl, **_kw):
             vac_params.extend(countries)
             if terms:
                 vac_conditions.append("(" + " OR ".join(["vf.canonical_name ILIKE %s"] * len(terms)) + ")")
-                vac_params.extend(f"%{t}%" for t in terms)
+                vac_params.extend(_like_contains(t) for t in terms)
 
             vac_sql = f"""
                 WITH cn AS (
@@ -2019,7 +2228,7 @@ def _nq_facility_search(*, countries, organisms, keywords, bsl, **_kw):
             def_params.extend(countries)
             if terms:
                 def_conditions.append("(" + " OR ".join(["de.canonical_name ILIKE %s"] * len(terms)) + ")")
-                def_params.extend(f"%{t}%" for t in terms)
+                def_params.extend(_like_contains(t) for t in terms)
 
             def_sql = f"""
                 WITH cn AS (
@@ -2277,6 +2486,43 @@ def _nq_country_overview(*, countries, api_key, user_query, **_kw):
     }
 
 
+# facility_years holds floor area for BSL-3 and BSL-4 only (there is no
+# bsl2_area_m2 column), so BSL-2 questions get counts without an area figure.
+_NQ_AREA_COLUMNS = {"3": "bsl3_area_m2", "4": "bsl4_area_m2"}
+
+
+def _nq_area_column(bsl_level: str) -> str | None:
+    """facility_years area column for a BSL level string such as "BSL-4", or
+    None if no area is recorded for that level. Only ever returns one of the
+    fixed names above, so the result is safe to place in SQL text."""
+    return _NQ_AREA_COLUMNS.get("".join(c for c in bsl_level if c.isdigit()))
+
+
+# One row per facility: its most recent declared year. facility_years has a row
+# for every year a facility was declared, so floor area must be read from this
+# and never summed across years. Same "latest" rule as facilities.latest_*
+# (scripts/06_load_database.py refresh_facilities, migration 026): the latest
+# year; if that year has several rows, the highest containment, then the larger
+# area. strpos() stands in for the ILIKE '%4%' tests used there so that this
+# text holds no % characters (it is run with bound parameters) and no placeholders.
+_NQ_LATEST_FY_CTE = """
+        latest_fy AS (
+            SELECT DISTINCT ON (canonical_facility_id)
+                   canonical_facility_id, year, bsl4_area_m2, bsl3_area_m2
+            FROM facility_years
+            ORDER BY canonical_facility_id, year DESC,
+                     CASE WHEN strpos(highest_containment, '4') > 0 THEN 4
+                          WHEN strpos(highest_containment, '3') > 0 THEN 3
+                          WHEN strpos(highest_containment, '2') > 0 THEN 2
+                          WHEN strpos(highest_containment, '1') > 0 THEN 1
+                          ELSE 0 END DESC,
+                     COALESCE(bsl4_area_m2, bsl3_area_m2) DESC NULLS LAST
+        )
+"""
+
+_NQ_LATEST_AREA_NOTE = "each facility counted once, at its most recent declared year"
+
+
 def _nq_comparative(*, countries, forms, bsl, keywords, **_kw):
     """Comparative handler.
 
@@ -2328,21 +2574,27 @@ def _nq_comparative(*, countries, forms, bsl, keywords, **_kw):
         params.extend(countries)
 
     if bsl:
-        # Count A1 facilities per country filtered by BSL level, include area
+        # Count A1 facilities per country that ever declared the BSL level. Floor
+        # area comes from each facility's latest declared year only (facility_years
+        # has one row per year, so summing them all counts a lab once per year).
         bsl_conditions = " OR ".join(["fy.highest_containment ILIKE %s"] * len(bsl))
-        bsl_params = [f"%{level}%" for level in bsl]
-        bsl_num = "".join(c for c in bsl[0] if c.isdigit())
-        area_col = f"fy.bsl{bsl_num}_area_m2" if bsl_num in ("2", "3", "4") else None
-        area_select = f", SUM({area_col})::float AS area_m2" if area_col else ""
+        bsl_params = [_like_contains(level) for level in bsl]
+        area_col = _nq_area_column(bsl[0])
+        area_select = f", SUM(lfy.{area_col})::float AS area_m2" if area_col else ""
+        area_join = "LEFT JOIN latest_fy lfy ON lfy.canonical_facility_id = f.canonical_facility_id" if area_col else ""
         sql = f"""
-            {cn_cte}
+            {cn_cte}{"," + _NQ_LATEST_FY_CTE if area_col else ""}
             SELECT f.country_iso3, cn.country_name,
                    COUNT(DISTINCT f.canonical_facility_id) AS count
                    {area_select}
             FROM facilities f
             LEFT JOIN cn ON cn.country_iso3 = f.country_iso3
-            LEFT JOIN facility_years fy ON fy.canonical_facility_id = f.canonical_facility_id
-            WHERE ({bsl_conditions}) {country_filter}
+            {area_join}
+            WHERE EXISTS (
+                      SELECT 1 FROM facility_years fy
+                      WHERE fy.canonical_facility_id = f.canonical_facility_id
+                        AND ({bsl_conditions})
+                  ) {country_filter}
             GROUP BY f.country_iso3, cn.country_name
             ORDER BY {"area_m2 DESC NULLS LAST" if area_col else "count DESC"}
             LIMIT 10
@@ -2435,8 +2687,9 @@ def _nq_comparative(*, countries, forms, bsl, keywords, **_kw):
 
     if top_area and bsl:
         answer = (
-            f"{top_name} has the most declared {'/'.join(bsl)} floorspace "
-            f"({top_area:,.0f} m\u00b2 across {top_count} {'facility' if top_count == 1 else 'facilities'}). "
+            f"{top_name} has the most {'/'.join(bsl)} floorspace on latest declared figures "
+            f"({top_area:,.0f} m\u00b2 across {top_count} {'facility' if top_count == 1 else 'facilities'}; "
+            f"{_NQ_LATEST_AREA_NOTE}). "
             f"{n_countries} {'country' if n_countries == 1 else 'countries'} with data."
             f"{no_data_note}"
         )
@@ -2752,15 +3005,15 @@ def _nq_aggregate_stats(
         # ── Path A: BSL filter present ───────────────────────────────────────
         if bsl:
             bsl_val = bsl[0]
-            # Determine which area column to use (BSL-4, BSL-3, or BSL-2)
-            bsl_num = "".join(c for c in bsl_val if c.isdigit())
-            area_col = f"bsl{bsl_num}_area_m2" if bsl_num in ("2", "3", "4") else None
+            # Area column for this level (BSL-3 and BSL-4 only; none for BSL-2)
+            area_col = _nq_area_column(bsl_val)
 
-            # Query: rank countries by facility count + total area
-            params: list = [f"%{bsl_val}%"]
-            area_select = f", SUM(fy.{area_col})::float AS total_area_m2" if area_col else ""
+            # Query: rank countries by facility count + total area. Area is each
+            # facility's latest declared year only, never a sum across years.
+            params: list = [_like_contains(bsl_val)]
+            area_select = f", SUM(lfy.{area_col})::float AS total_area_m2" if area_col else ""
             area_join = (
-                "LEFT JOIN facility_years fy ON fy.canonical_facility_id = f.canonical_facility_id" if area_col else ""
+                "LEFT JOIN latest_fy lfy ON lfy.canonical_facility_id = f.canonical_facility_id" if area_col else ""
             )
             country_filter = ""
             if countries:
@@ -2773,7 +3026,7 @@ def _nq_aggregate_stats(
                     SELECT DISTINCT ON (country_iso3) country_iso3, country_name
                     FROM documents WHERE country_name IS NOT NULL
                     ORDER BY country_iso3, id
-                )
+                ){"," + _NQ_LATEST_FY_CTE if area_col else ""}
                 SELECT f.country_iso3, cn.country_name,
                        COUNT(DISTINCT f.canonical_facility_id) AS facility_count
                        {area_select}
@@ -2819,7 +3072,7 @@ def _nq_aggregate_stats(
                 name = r.get("country_name") or r["country_iso3"]
                 parts = [f"{r['facility_count']} {bsl_val} {'facility' if r['facility_count'] == 1 else 'facilities'}"]
                 if area_col and r.get("total_area_m2"):
-                    parts.append(f"{r['total_area_m2']:,.0f} m\u00b2 total declared area")
+                    parts.append(f"{r['total_area_m2']:,.0f} m\u00b2 of {bsl_val} floor area (latest declared)")
                 answer = f"{name} has {' with '.join(parts)}.{no_data_note}"
             elif countries and len(countries) > 1:
                 parts = []
@@ -2827,15 +3080,19 @@ def _nq_aggregate_stats(
                     name = r.get("country_name") or r["country_iso3"]
                     area_str = f" ({r['total_area_m2']:,.0f} m\u00b2)" if area_col and r.get("total_area_m2") else ""
                     parts.append(f"{name}: {r['facility_count']}{area_str}")
-                answer = f"{bsl_val} facilities:\n" + "\n".join(parts) + no_data_note
+                heading = f"{bsl_val} facilities"
+                if area_col and any(r.get("total_area_m2") for r in rows):
+                    heading += " (floor area: latest declared figure for each facility)"
+                answer = f"{heading}:\n" + "\n".join(parts) + no_data_note
             else:
                 top = rows[0]
                 top_name = top.get("country_name") or top["country_iso3"]
                 if area_col and top.get("total_area_m2"):
                     answer = (
-                        f"{top_name} has the most declared {bsl_val} floorspace "
+                        f"{top_name} has the most {bsl_val} floorspace on latest declared figures "
                         f"({top['total_area_m2']:,.0f} m\u00b2 across {top['facility_count']} "
-                        f"{'facility' if top['facility_count'] == 1 else 'facilities'}). "
+                        f"{'facility' if top['facility_count'] == 1 else 'facilities'}; "
+                        f"{_NQ_LATEST_AREA_NOTE}). "
                         f"{total_facilities} {bsl_val} facilities across {len(rows)} countries total."
                     )
                 else:
@@ -2877,10 +3134,10 @@ def _nq_aggregate_stats(
                     f"WHERE fc.form IN ({placeholders}) AND fc.status = 'substantive'"
                 )
                 if year_min is not None:
-                    sql += " AND EXTRACT(YEAR FROM d.submission_date)::int >= %s"
+                    sql += " AND d.year >= %s"
                     params.append(year_min)
                 if year_max is not None:
-                    sql += " AND EXTRACT(YEAR FROM d.submission_date)::int <= %s"
+                    sql += " AND d.year <= %s"
                     params.append(year_max)
                 cur.execute(sql, params)
                 row = cur.fetchone()
@@ -3003,7 +3260,9 @@ async def api_natural_query(request: Request, body: NaturalQueryRequest):
     """Classify a natural language query and route to the appropriate handler.
     Requires ANTHROPIC_API_KEY environment variable.
     Rate-limited to 10 requests per minute and 100 per day per IP."""
-    logger.info("Natural query: %s", body.q[:80])
+    # The question text itself is never logged: visitors may type sensitive
+    # lines of enquiry. Length and (below) the classified type are enough.
+    logger.info("Natural query received (%d chars)", len(body.q))
     api_key = os.getenv("ANTHROPIC_API_KEY")
     if not api_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured on this server")
@@ -3020,7 +3279,7 @@ async def api_natural_query(request: Request, body: NaturalQueryRequest):
     try:
         classification = await asyncio.to_thread(_call_claude)
     except _NQRefusal as e:
-        logger.warning("Natural query declined by safety classifier (%s): %s", e, body.q[:80])
+        logger.warning("Natural query declined by safety classifier (%s; %d chars)", e, len(body.q))
         return _json(
             {
                 "query_type": "unknown",
@@ -3033,10 +3292,13 @@ async def api_natural_query(request: Request, body: NaturalQueryRequest):
             }
         )
     except Exception:
-        logger.exception("Natural query failed for: %s", body.q[:80])
+        logger.exception("Natural query classification failed (%d chars)", len(body.q))
         raise HTTPException(status_code=500, detail="Search processing failed. Please try again.") from None
 
     # ── Validate and clamp classification output ─────────────────────────
+    if not isinstance(classification, dict):
+        # Valid JSON but not an object (e.g. a bare list): treat as unclassifiable
+        classification = {}
     query_type = classification.get("query_type", "unknown")
     if query_type not in _NQ_VALID_TYPES:
         query_type = "unknown"
@@ -3062,6 +3324,8 @@ async def api_natural_query(request: Request, body: NaturalQueryRequest):
     legislation_category = classification.get("legislation_category")
     if legislation_category not in _NQ_VALID_LEGISLATION_CATEGORIES:
         legislation_category = None
+
+    logger.info("Natural query classified as %s", query_type)
 
     # ── Route to handler ─────────────────────────────────────────────────
     if query_type == "unknown":
@@ -3105,7 +3369,7 @@ async def api_natural_query(request: Request, body: NaturalQueryRequest):
     try:
         result = await asyncio.to_thread(handler, **handler_kwargs)
     except Exception:
-        logger.exception("Natural query handler '%s' failed for: %s", query_type, body.q[:80])
+        logger.exception("Natural query handler '%s' failed (%d chars)", query_type, len(body.q))
         raise HTTPException(status_code=500, detail="Search processing failed. Please try again.") from None
 
     return _json(
@@ -3127,7 +3391,9 @@ async def api_natural_query(request: Request, body: NaturalQueryRequest):
 
 class FlagRequest(BaseModel):
     flag: bool = True
-    note: str | None = None
+    # A review note is a short remark; the cap also keeps it well inside the
+    # request body limit.
+    note: str | None = Field(default=None, max_length=1000)
 
 
 @app.post("/api/entity/{entity_id}/flag/{year}", summary="Flag or unflag a facility-year for human review")
@@ -3184,7 +3450,7 @@ def api_flagged(request: Request, _key: None = Depends(require_review_key)):
 
 @app.get("/api/stats/bsl4-capacity", summary="Global BSL-4 declared area (m²) per year per country")
 @limiter.limit("30/minute")
-@_cached_endpoint
+@_cached_endpoint()
 def api_bsl4_capacity(request: Request):
     """Returns total declared BSL-4 laboratory area per year per country.
     Only includes year-records with a positive bsl4_area_m2 value.
@@ -3219,7 +3485,7 @@ def api_bsl4_capacity(request: Request):
 
 @app.get("/api/countries/transparency", summary="Composite transparency score per submitting country")
 @limiter.limit("30/minute")
-@_cached_endpoint
+@_cached_endpoint()
 def api_transparency(request: Request):
     """Composite transparency index (0-100) for each country.
 

@@ -5,6 +5,7 @@
 # FEATURE 6: Annual update pipeline script
 #
 # Runs the complete extraction pipeline for new submissions:
+#   00 → reminder: check the BWC membership list (api/bwc_membership.json)
 #   01 → catalogue (check for new entries, no download yet)
 #   02 → extract text from new PDFs
 #   03 → segment form sections
@@ -66,6 +67,27 @@ fi
 # shellcheck source=/dev/null
 source "${VENV}/bin/activate"
 echo "[OK] Activated virtual environment: ${VENV}"
+echo ""
+
+# ── Step 0: Check the BWC membership list ────────────────────────────────────
+# The map labels signatories and non-parties from api/bwc_membership.json, not
+# from the database, so nothing in steps 1–7 updates it. Review it once a year.
+echo "--- Step 0: Check the BWC membership list ---"
+python3 - "${PROJECT_ROOT}/api/bwc_membership.json" <<'PYEOF'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+groups = {}
+for iso3, status in sorted(data["membership"].items()):
+    groups.setdefault(status, []).append(iso3)
+print(f"  Last checked: {data['last_checked']}")
+print(f"  Source:       {data['source']}")
+for status in ("signatory", "non_party", "restricted"):
+    print(f"  {status:<12}  {', '.join(groups.get(status, [])) or '(none)'}")
+PYEOF
+echo "Open the source page and compare its signatory and non-party lists with the"
+echo "lists above. If anything has changed, edit api/bwc_membership.json (entries"
+echo "and 'last_checked'), run the tests, and deploy it with the next code change."
+read -rp "Press Enter to continue with the data update... " _
 echo ""
 
 # ── Step 1: Catalogue — check for new entries (no download) ──────────────────

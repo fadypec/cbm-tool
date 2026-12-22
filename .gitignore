@@ -36,3 +36,12 @@ nextsteps.md
 ROADMAP.md
 VALIDATION_CHECKLIST.md
 cbm-architecture.md
+
+# Local extras that must never be published (demo kit, Node tooling,
+# coverage data, saved browser login sessions)
+node_modules/
+demo-template/
+/package.json
+/package-lock.json
+.coverage
+auth-state.json

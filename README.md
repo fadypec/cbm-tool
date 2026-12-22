@@ -40,7 +40,7 @@ This tool extracts and structures that data, covering 517 public submissions fro
 ### Installation
 
 ```bash
-git clone https://github.com/pecaf/cbm-tool.git
+git clone https://github.com/fadypec/cbm-tool.git
 cd cbm-tool
 python3 -m venv .venv
 source .venv/bin/activate
@@ -104,10 +104,10 @@ Open [http://localhost:8000](http://localhost:8000) for the dashboard, or browse
 ### Tests
 
 ```bash
-pytest tests/test_api.py -v
+pytest tests -v
 ```
 
-76 tests, 93% coverage. Coverage threshold enforced at 80%.
+The tests use a mocked database, so no PostgreSQL is needed. CI also enforces at least 80% coverage of `api/` and checks the server dependencies with `pip-audit`.
 
 ### Deployment
 

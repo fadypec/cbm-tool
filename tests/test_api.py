@@ -10,41 +10,12 @@ import os
 import pytest
 from unittest.mock import MagicMock, patch
 
-# ── Env vars must be set before importing the app ────────────────────────────
-os.environ.setdefault("DATABASE_URL", "postgresql://cbm:cbm@localhost/cbm")
-os.environ.setdefault("REVIEW_API_KEY", "test-review-key")
-
-from fastapi.testclient import TestClient  # noqa: E402
-from api.main import app  # noqa: E402
-
+# Env vars (set in tests/conftest.py before api.main is imported)
 REVIEW_KEY = os.environ["REVIEW_API_KEY"]
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
-
-
-@pytest.fixture()
-def mock_pool():
-    pool = MagicMock()
-    pool.maxconn = 10
-    # psycopg2 reports an open connection as closed == 0
-    pool.getconn.return_value.closed = 0
-    return pool
-
-
-@pytest.fixture()
-def client(mock_pool):
-    """TestClient with lifespan DB pool replaced by a mock."""
-    with patch("psycopg2.pool.ThreadedConnectionPool", return_value=mock_pool):
-        with TestClient(app) as c:
-            # Reset rate limiter storage so tests are not affected by
-            # previous test invocations within the same session.
-            from api.main import _cache, _nq_client, limiter
-
-            limiter.reset()
-            _cache.clear()
-            _nq_client.cache_clear()
-            yield c, mock_pool
+# `mock_pool` and `client` live in tests/conftest.py (shared with other test files).
 
 
 def _setup_cursor(mock_pool, *, fetchone=None, fetchall=None, rowcount=1):

@@ -1,0 +1,26 @@
+{
+  "about": "Countries the dashboard must NOT label as ordinary BWC States Parties. Any country absent from 'membership' is treated as a State Party. Served by GET /api/bwc-membership. Review once a year (scripts/annual_update.sh reminds you): compare 'signatory' and 'non_party' with the source pages below, edit this file, and update 'last_checked'.",
+  "source": "https://disarmament.unoda.org/en/our-work/weapons-mass-destruction/biological-weapons/universality",
+  "source_named_lists": "https://unodaweb-meetings.unoda.org/public/2026-04/2026%20Updated%20Universalization%20Toolkit.pdf",
+  "source_says": "189 States Parties; four Signatory States (Egypt, Haiti, Somalia and the Syrian Arab Republic); four States which have neither signed nor acceded (Chad, Djibouti, Eritrea and Israel).",
+  "last_checked": "2026-12-22",
+  "statuses": {
+    "restricted": "State Party whose CBM submissions are not publicly released on the UN CBM portal (this is about the portal, not about membership)",
+    "signatory": "Signed the Convention but has not ratified it",
+    "non_party": "Has neither signed nor acceded to the Convention"
+  },
+  "membership": {
+    "CHN": "restricted",
+    "FRA": "restricted",
+    "RUS": "restricted",
+    "IND": "restricted",
+    "EGY": "signatory",
+    "HTI": "signatory",
+    "SOM": "signatory",
+    "SYR": "signatory",
+    "TCD": "non_party",
+    "DJI": "non_party",
+    "ERI": "non_party",
+    "ISR": "non_party"
+  }
+}
