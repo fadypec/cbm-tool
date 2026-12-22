@@ -1,22 +1,22 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en-GB">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>CBM Lens</title>
+    <title>CBM Lens · Centre for Long-Term Resilience</title>
     <meta name="description" content="Interactive dashboard exploring biological research facility declarations under the Biological Weapons Convention. Searchable data from 500+ submissions across 45 countries.">
     <!-- Open Graph (Slack, Discord, LinkedIn, Facebook link previews) -->
-    <meta property="og:title" content="CBM Lens">
+    <meta property="og:title" content="CBM Lens · Centre for Long-Term Resilience">
     <meta property="og:description" content="Interactive dashboard exploring biological research facility declarations under the Biological Weapons Convention. Searchable data from 500+ submissions across 45 countries.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://cbm.fady.phd">
     <!-- Twitter / X card -->
     <meta name="twitter:card" content="summary">
-    <meta name="twitter:title" content="CBM Lens">
+    <meta name="twitter:title" content="CBM Lens · Centre for Long-Term Resilience">
     <meta name="twitter:description" content="Interactive dashboard exploring biological research facility declarations under the Biological Weapons Convention. Searchable data from 500+ submissions across 45 countries.">
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-    <!-- Restore saved theme before CSS renders — prevents flash of wrong theme.
-         Loaded synchronously (no defer/async) so it runs before any CSS is applied. -->
+    <!-- Sets the theme before the CSS renders (saved choice, else the device setting),
+         so the page never flashes in the wrong theme. Loaded synchronously on purpose. -->
     <script src="/static/theme-init.js"></script>
 
     <!-- Bootstrap 5 -->
@@ -26,107 +26,121 @@
     <!-- Leaflet MarkerCluster -->
     <link href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" rel="stylesheet" integrity="sha384-pmjIAcz2bAn0xukfxADbZIb3t8oRT9Sv0rvO+BR5Csr6Dhqq+nZs59P0pPKQJkEV" crossorigin="anonymous">
     <link href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" rel="stylesheet" integrity="sha384-wgw+aLYNQ7dlhK47ZPK7FRACiq7ROZwgFNg0m04avm4CaXS+Z9Y7nMu8yNjBKYC+" crossorigin="anonymous">
-    <!-- Custom -->
-    <link href="/static/style.css?v=20261026b" rel="stylesheet">
-    <!-- Umami analytics — privacy-friendly, no cookies, GDPR compliant, free forever -->
-    <script defer src="https://cloud.umami.is/script.js" data-website-id="1b01c3c5-4b26-4419-88aa-48ab88478c6e"></script>
+    <!-- Custom (CLTR brand) -->
+    <link href="/static/style.css?v=20261222a" rel="stylesheet">
+    <!-- Umami analytics: page counts without cookies; data-do-not-track honours the browser's Do Not Track setting -->
+    <script defer src="https://cloud.umami.is/script.js" data-website-id="1b01c3c5-4b26-4419-88aa-48ab88478c6e" data-do-not-track="true"></script>
 </head>
 <body>
 <a href="#main" class="skip-link">Skip to main content</a>
+<a href="#country-list" class="skip-link">Skip to the country list</a>
 
-<!-- ── Navbar ──────────────────────────────────────────────────────────── -->
-<nav id="navbar" class="d-flex align-items-center justify-content-between px-3">
-    <span id="app-title">CBM Lens</span>
-    <span id="conn-status" class="conn-status" title="Connection status"></span>
+<!-- ── Top bar ─────────────────────────────────────────────────────────── -->
+<header id="topbar">
+    <a class="brand-logo" href="https://www.longtermresilience.org/" target="_blank" rel="noopener noreferrer">
+        <img class="logo-on-light" src="/static/brand/cltr-logo-navy.svg" alt="The Centre for Long-Term Resilience" width="126" height="30">
+        <img class="logo-on-dark" src="/static/brand/cltr-logo-cream.svg" alt="The Centre for Long-Term Resilience" width="126" height="30">
+    </a>
+    <h1 id="app-title">CBM Lens</h1>
     <span id="stats-bar" aria-live="polite" aria-atomic="true"></span>
-    <div id="search-wrap">
-        <input id="search-input" type="text" placeholder="Ask anything, e.g. 'BSL-4 labs in Europe'" autocomplete="off"
-               aria-label="Ask a question about the facilities (press Enter)" enterkeyhint="search"
-               class="ai-mode">
-        <div id="search-status" class="visually-hidden" aria-live="polite"></div>
+    <span id="conn-status" class="badge-tint badge-warn" role="status"></span>
+    <div id="search-wrap" role="search">
+        <label for="search-input" class="visually-hidden">Ask a question about the declarations</label>
+        <input id="search-input" class="field" type="text" placeholder="Ask, e.g. BSL-4 labs in Europe" autocomplete="off"
+               enterkeyhint="search" aria-describedby="search-hint ai-privacy-note-top">
+        <div id="search-hint" class="field-hint" role="status"></div>
+        <p id="ai-privacy-note-top" class="visually-hidden">Press Enter to search. Your question is sent to Anthropic's Claude to be answered.</p>
     </div>
-    <!-- Review queue button: badge shows count of flagged records; hidden when zero -->
-    <button id="navbar-review" data-action="show-review-queue" title="View all facilities flagged for review" style="display:none">
-        🚩 Review Queue <span id="review-badge" class="review-badge">0</span>
-    </button>
-    <button id="navbar-trends" data-action="show-trends">📈 Trends</button>
-    <button id="navbar-about" data-bs-toggle="modal" data-bs-target="#about-modal">About</button>
-</nav>
+    <nav id="topnav" aria-label="Tools">
+        <!-- Review queue button: shown only to reviewers who have entered the review key -->
+        <button id="navbar-review" class="btn-secondary btn-small" data-action="show-review-queue" hidden>
+            Review queue <span id="review-badge" class="badge-tint badge-warn review-count">0</span>
+        </button>
+        <button id="navbar-trends" class="btn-secondary btn-small" data-action="show-trends">Trends</button>
+        <button id="navbar-about" class="btn-secondary btn-small" data-bs-toggle="modal" data-bs-target="#about-modal">About</button>
+        <button id="theme-toggle" class="icon-btn icon-btn-outlined" data-action="toggle-theme" aria-pressed="false" aria-label="Dark theme" title="Dark theme">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>
+        </button>
+    </nav>
+</header>
 
 <!-- ── Main ────────────────────────────────────────────────────────────── -->
-<main id="main">
+<main id="main" tabindex="-1">
 
-    <!-- Sidebar -->
-    <aside id="sidebar">
+    <!-- Sidebar: the keyboard and screen-reader route to everything on the map -->
+    <aside id="sidebar" aria-label="Countries">
         <div id="panel-list" class="side-panel">
             <div class="side-header">
-                <span class="side-title">Countries</span>
-                <span id="country-count" class="side-badge"></span>
+                <h2 class="side-title" id="countries-heading">Countries</h2>
+                <span id="country-count" class="side-badge num"></span>
             </div>
-            <div id="country-list" class="side-scroll">
+            <div id="country-list" class="side-scroll" tabindex="-1" aria-labelledby="countries-heading">
                 <div class="side-placeholder">Loading…</div>
             </div>
         </div>
-        <div id="panel-detail" class="side-panel" style="display:none">
+        <div id="panel-detail" class="side-panel" hidden>
             <div class="side-header">
-                <button id="back-btn" data-action="show-panel-list" title="Back" aria-label="Back to country list">←</button>
-                <div class="ms-2" style="flex:1;min-width:0">
-                    <h2 id="detail-title" class="side-title"></h2>
+                <button id="back-btn" class="icon-btn" data-action="show-panel-list" aria-label="Back to the country list" title="Back to the country list">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+                </button>
+                <div class="side-header-text">
+                    <h2 id="detail-title" class="side-title" tabindex="-1"></h2>
                     <div id="detail-subtitle" class="detail-subtitle"></div>
                 </div>
             </div>
             <!-- Tab bar -->
-            <div id="detail-tabs" role="tablist" aria-label="Country detail tabs">
-                <button class="dtab active" id="tab-compliance-btn" data-action="switch-tab" data-tab="compliance" role="tab" aria-selected="true" aria-controls="tab-compliance">Submissions</button>
-                <button class="dtab" id="tab-research-btn" data-action="switch-tab" data-tab="research" role="tab" aria-selected="false" aria-controls="tab-research">Research</button>
-                <button class="dtab" id="tab-defence-btn" data-action="switch-tab" data-tab="defence" role="tab" aria-selected="false" aria-controls="tab-defence">Defence</button>
-                <button class="dtab" id="tab-vaccine-btn" data-action="switch-tab" data-tab="vaccine" role="tab" aria-selected="false" aria-controls="tab-vaccine">Vaccine</button>
-                <button class="dtab" id="tab-legislation-btn" data-action="switch-tab" data-tab="legislation" role="tab" aria-selected="false" aria-controls="tab-legislation">Law</button>
-                <button class="dtab" id="tab-history-btn" data-action="switch-tab" data-tab="history" role="tab" aria-selected="false" aria-controls="tab-history">History</button>
+            <div id="detail-tabs" class="tabs" role="tablist" aria-label="Country detail">
+                <button class="tab" id="tab-compliance-btn" data-action="switch-tab" data-tab="compliance" role="tab" aria-selected="true" aria-controls="tab-compliance">Submissions</button>
+                <button class="tab" id="tab-research-btn" data-action="switch-tab" data-tab="research" role="tab" aria-selected="false" aria-controls="tab-research" tabindex="-1">Research</button>
+                <button class="tab" id="tab-defence-btn" data-action="switch-tab" data-tab="defence" role="tab" aria-selected="false" aria-controls="tab-defence" tabindex="-1">Defence</button>
+                <button class="tab" id="tab-vaccine-btn" data-action="switch-tab" data-tab="vaccine" role="tab" aria-selected="false" aria-controls="tab-vaccine" tabindex="-1">Vaccine</button>
+                <button class="tab" id="tab-legislation-btn" data-action="switch-tab" data-tab="legislation" role="tab" aria-selected="false" aria-controls="tab-legislation" tabindex="-1">Law</button>
+                <button class="tab" id="tab-history-btn" data-action="switch-tab" data-tab="history" role="tab" aria-selected="false" aria-controls="tab-history" tabindex="-1">History</button>
             </div>
+            <div id="detail-status" class="visually-hidden" role="status"></div>
             <div id="detail-loading" class="side-placeholder">Loading…</div>
-            <div id="detail-content" style="display:none; flex:1; overflow:hidden; flex-direction:column">
+            <div id="detail-content" hidden>
 
                 <!-- Compliance tab -->
-                <div id="tab-compliance" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-compliance-btn">
+                <div id="tab-compliance" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-compliance-btn" tabindex="0">
                     <div class="side-section">
-                        <div class="compliance-legend">
-                            <span><span class="leg-swatch" style="background:#1e7e45"></span>Substantive</span>
-                            <span><span class="leg-swatch" style="background:repeating-linear-gradient(45deg,#7a4010,#7a4010 2px,#9a5a2a 2px,#9a5a2a 3px)"></span>Nothing to declare</span>
-                            <span><span class="leg-swatch" style="background:#8b6914;background-image:radial-gradient(circle,rgba(255,255,255,0.3) 1px,transparent 1px);background-size:5px 5px"></span>Limited</span>
-                            <span><span class="leg-swatch" style="background:#1c1e2e;border:1px solid #3a3c50"></span>Absent</span>
+                        <div class="compliance-legend" aria-hidden="true">
+                            <span><span class="leg-swatch td-sub"></span>Substantive</span>
+                            <span><span class="leg-swatch td-ltd"></span>Limited</span>
+                            <span><span class="leg-swatch td-ntd"></span>Nothing to declare</span>
+                            <span><span class="leg-swatch td-abs"></span>Absent</span>
                         </div>
                         <div id="compliance-grid" class="compliance-grid"></div>
                     </div>
                 </div>
 
                 <!-- Research (A1) tab -->
-                <div id="tab-research" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-research-btn" style="display:none">
-                    <div class="side-section-label" style="padding:10px 16px 0">DECLARED FACILITIES (FORM A1)</div>
+                <div id="tab-research" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-research-btn" hidden>
+                    <h3 class="side-section-label">Declared facilities (Form A1)</h3>
                     <div id="facility-list"></div>
                 </div>
 
                 <!-- Defence (A2) tab -->
-                <div id="tab-defence" class="tab-pane" role="tabpanel" aria-labelledby="tab-defence-btn" style="display:none; height:100%; overflow:hidden; flex-direction:column">
-                    <div id="defence-subtab-bar" role="tablist" aria-label="Defence sub-tabs">
-                        <button class="dsubtab active" data-action="switch-defence-subtab" data-subtab="def-programmes" role="tab" aria-selected="true">Programmes</button>
-                        <button class="dsubtab" data-action="switch-defence-subtab" data-subtab="def-facilities" role="tab" aria-selected="false">Facilities</button>
+                <div id="tab-defence" class="tab-pane" role="tabpanel" aria-labelledby="tab-defence-btn" hidden>
+                    <div id="defence-subtab-bar" class="tabs tabs-sub" role="tablist" aria-label="Defence">
+                        <button class="tab" id="def-programmes-btn" data-action="switch-defence-subtab" data-subtab="def-programmes" role="tab" aria-selected="true" aria-controls="defence-content">Programmes</button>
+                        <button class="tab" id="def-facilities-btn" data-action="switch-defence-subtab" data-subtab="def-facilities" role="tab" aria-selected="false" aria-controls="defence-content" tabindex="-1">Facilities</button>
                     </div>
-                    <div id="defence-content" class="side-scroll" style="height:calc(100% - 33px); overflow-y:auto"></div>
+                    <div id="defence-content" class="side-scroll" role="tabpanel" aria-labelledby="def-programmes-btn"></div>
                 </div>
 
                 <!-- Vaccine (G) tab -->
-                <div id="tab-vaccine" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-vaccine-btn" style="display:none">
+                <div id="tab-vaccine" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-vaccine-btn" hidden>
                     <div id="vaccine-content"><div class="side-placeholder">Loading…</div></div>
                 </div>
 
                 <!-- Legislation (E) tab -->
-                <div id="tab-legislation" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-legislation-btn" style="display:none">
+                <div id="tab-legislation" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-legislation-btn" hidden>
                     <div id="legislation-content"><div class="side-placeholder">Loading…</div></div>
                 </div>
 
                 <!-- Past Programmes (F) tab -->
-                <div id="tab-history" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-history-btn" style="display:none">
+                <div id="tab-history" class="tab-pane side-scroll" role="tabpanel" aria-labelledby="tab-history-btn" hidden>
                     <div id="history-content"><div class="side-placeholder">Loading…</div></div>
                 </div>
 
@@ -135,122 +149,131 @@
     </aside>
 
     <!-- Sidebar collapse tab (sits between sidebar and map) -->
-    <button id="sidebar-tab" data-action="toggle-sidebar" title="Collapse sidebar" aria-label="Toggle sidebar">◀</button>
+    <button id="sidebar-tab" class="icon-btn" data-action="toggle-sidebar" aria-controls="sidebar" aria-expanded="true" aria-label="Country list" title="Hide the country list">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
 
     <!-- Map -->
-    <div id="map" aria-label="Interactive map. Use the country list for keyboard navigation.">
+    <div id="map" role="region" aria-label="Map of declared facilities. The country list gives the same information by keyboard.">
 
-        <!-- Filter panel (positioned over map) -->
-        <div id="filter-panel">
+        <!-- Filter panel (positioned over the map) -->
+        <section id="filter-panel" aria-labelledby="fp-title">
             <div id="fp-header">
-                <span class="fp-title">Filters</span>
-                <button id="fp-collapse" data-action="toggle-filter-panel" title="Collapse" aria-label="Toggle filter panel">−</button>
+                <h2 class="fp-title" id="fp-title">Filters</h2>
+                <button id="fp-collapse" class="icon-btn" data-action="toggle-filter-panel" aria-controls="fp-body" aria-expanded="true" aria-label="Show filters" title="Hide filters">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 10l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+                </button>
             </div>
             <div id="fp-body">
 
-                <div class="fp-section">
-                    <div class="fp-label">LAYERS</div>
+                <fieldset class="fp-section">
+                    <legend class="fp-label">Layers</legend>
                     <label class="fp-check"><input type="checkbox" id="layer-A1" checked>
-                        <span class="fp-layer-dot" style="background:#4a90d9"></span>Research (A1)
+                        <span class="mk mk-a1 mk-bsl3" aria-hidden="true"></span>Research (A1), circles
                     </label>
                     <label class="fp-check"><input type="checkbox" id="layer-A2" checked>
-                        <span class="fp-layer-dot" style="background:#8b1a1a"></span>Defence (A2)
+                        <span class="mk mk-a2" aria-hidden="true"></span>Defence (A2), squares
                     </label>
                     <label class="fp-check"><input type="checkbox" id="layer-G" checked>
-                        <span class="fp-layer-dot" style="background:#0a7a6a"></span>Vaccine (G)
+                        <span class="mk mk-g" aria-hidden="true"></span>Vaccine (G), diamonds
                     </label>
-                </div>
+                </fieldset>
 
-                <div class="fp-section">
-                    <div class="fp-label">BSL LEVEL <span class="fp-sublabel">(Research / A1 only)</span></div>
+                <fieldset class="fp-section">
+                    <legend class="fp-label">BSL level <span class="fp-sublabel">(research only)</span></legend>
                     <div class="fp-bsl-grid">
-                        <label class="fp-check fp-bsl"><input type="checkbox" name="bsl" value="BSL-4" checked><span class="fp-bsl-dot" style="background:#c0392b"></span>BSL‑4</label>
-                        <label class="fp-check fp-bsl"><input type="checkbox" name="bsl" value="BSL-3" checked><span class="fp-bsl-dot" style="background:#e67e22"></span>BSL‑3</label>
-                        <label class="fp-check fp-bsl"><input type="checkbox" name="bsl" value="BSL-2" checked><span class="fp-bsl-dot" style="background:#f39c12"></span>BSL‑2</label>
-                        <label class="fp-check fp-bsl"><input type="checkbox" name="bsl" value="BSL-1" checked><span class="fp-bsl-dot" style="background:#27ae60"></span>BSL‑1</label>
-                        <label class="fp-check fp-bsl"><input type="checkbox" name="bsl" value="unknown" checked><span class="fp-bsl-dot" style="background:#95a5a6"></span>Unknown</label>
+                        <label class="fp-check"><input type="checkbox" name="bsl" value="BSL-4" checked><span class="mk mk-a1 mk-bsl4" aria-hidden="true"></span>BSL‑4</label>
+                        <label class="fp-check"><input type="checkbox" name="bsl" value="BSL-3" checked><span class="mk mk-a1 mk-bsl3" aria-hidden="true"></span>BSL‑3</label>
+                        <label class="fp-check"><input type="checkbox" name="bsl" value="BSL-2" checked><span class="mk mk-a1 mk-bsl2" aria-hidden="true"></span>BSL‑2</label>
+                        <label class="fp-check"><input type="checkbox" name="bsl" value="BSL-1" checked><span class="mk mk-a1 mk-bsl1" aria-hidden="true"></span>BSL‑1</label>
+                        <label class="fp-check"><input type="checkbox" name="bsl" value="unknown" checked><span class="mk mk-a1 mk-bsl0" aria-hidden="true"></span>Unknown</label>
                     </div>
-                    <div id="bsl-warning" class="fp-bsl-note" style="display:none">
-                        Defence &amp; Vaccine layers unaffected — use layer checkboxes above
+                    <div id="bsl-warning" class="fp-note" role="status" hidden>
+                        Defence and vaccine layers are not filtered by BSL level. Use the layer boxes above.
                     </div>
-                </div>
+                </fieldset>
 
-                <div class="fp-section">
-                    <div class="fp-label">YEAR</div>
+                <fieldset class="fp-section">
+                    <legend class="fp-label">Year</legend>
                     <label class="fp-check"><input type="checkbox" id="all-years" checked> Latest per country</label>
                     <div class="fp-year-row">
-                        <button id="year-play" class="fp-play-btn" data-action="toggle-year-play" title="Animate through years" aria-label="Play year animation" disabled>▶</button>
-                        <input type="number" id="year-input" step="1" disabled
-                               placeholder="e.g. 2022" aria-label="Year">
+                        <button id="year-play" class="icon-btn icon-btn-outlined" data-action="toggle-year-play" aria-label="Play year animation" title="Play year animation" disabled>
+                            <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3l8 5-8 5z" fill="currentColor"/></svg>
+                            <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true" focusable="false" hidden><path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"/></svg>
+                        </button>
+                        <label for="year-input" class="visually-hidden">Year</label>
+                        <input type="number" id="year-input" class="field" step="1" disabled placeholder="2022">
                     </div>
-                    <input type="range" id="year-slider" step="1" disabled
-                           aria-label="Select year" style="width:100%;margin:4px 0 0">
-                    <div class="fp-year-range"><span id="yr-min"></span><span id="yr-max"></span></div>
-                </div>
+                    <label for="year-slider" class="visually-hidden">Select year</label>
+                    <input type="range" id="year-slider" step="1" disabled>
+                    <div class="fp-year-range" aria-hidden="true"><span id="yr-min"></span><span id="yr-max"></span></div>
+                </fieldset>
 
                 <div class="fp-section">
-                    <label class="fp-check"><input type="checkbox" id="hide-low"> Hide low-confidence geocodes</label>
+                    <label class="fp-check"><input type="checkbox" id="hide-low"> Hide low-confidence locations</label>
                 </div>
 
                 <!-- Lapsed declarations toggle: show facilities that went dark -->
-                <div class="fp-section" id="fp-lapsed-section">
-                    <div class="fp-label">LAPSED DECLARATIONS <span class="fp-sublabel">(Research only)</span></div>
-                    <label class="fp-check" style="margin-bottom:6px">
+                <fieldset class="fp-section" id="fp-lapsed-section">
+                    <legend class="fp-label">Lapsed declarations <span class="fp-sublabel">(research only)</span></legend>
+                    <label class="fp-check">
                         <input type="checkbox" id="lapsed-toggle">
                         Show facilities that went dark
                     </label>
-                    <div id="lapsed-threshold-row" style="display:none">
+                    <div id="lapsed-threshold-row" hidden>
                         <div class="fp-lapsed-row-label">
-                            Lapsed if last declared ≥
-                            <input type="number" id="lapsed-years" value="3" min="1" max="20" class="fp-lapsed-input">
-                            years before country's latest CBM
+                            <label for="lapsed-years">Lapsed if last declared at least</label>
+                            <input type="number" id="lapsed-years" value="3" min="1" max="20" class="field fp-lapsed-input" aria-describedby="lapsed-years-after">
+                            <span id="lapsed-years-after">years before the country's latest CBM</span>
                         </div>
-                        <div class="fp-lapsed-legend">
-                            <span><span class="fp-lapsed-dot active"></span>Active</span>
-                            <span><span class="fp-lapsed-dot lapsed"></span>Lapsed</span>
+                        <div class="fp-lapsed-legend" aria-hidden="true">
+                            <span><span class="mk mk-a1 mk-bsl3"></span>Active</span>
+                            <span><span class="mk mk-a1 mk-lapsed"></span>Lapsed (dashed)</span>
                         </div>
                     </div>
-                </div>
+                </fieldset>
 
-                <!-- FEATURE 4: Choropleth form selector -->
+                <!-- Choropleth form selector -->
                 <div class="fp-section">
-                    <div class="fp-label">CHOROPLETH <span class="fp-sublabel">(submission rate by form)</span></div>
-                    <select id="choro-form-select" class="fp-form-select">
-                        <option value="A1">A1 — Research facilities</option>
-                        <option value="A2">A2 — Defence programmes</option>
-                        <option value="G">G — Vaccine facilities</option>
-                        <option value="E">E — Legislation</option>
-                        <option value="F">F — Past programmes</option>
+                    <label class="fp-label" for="choro-form-select">Country shading <span class="fp-sublabel">(share of submissions with a substantive return for)</span></label>
+                    <select id="choro-form-select" class="field fp-form-select">
+                        <option value="A1">A1: Research facilities</option>
+                        <option value="A2">A2: Defence programmes</option>
+                        <option value="G">G: Vaccine facilities</option>
+                        <option value="E">E: Legislation</option>
+                        <option value="F">F: Past programmes</option>
                     </select>
                 </div>
 
-                <div id="active-filter-chips" class="fp-section" style="display:none"></div>
-
                 <div class="fp-section fp-actions">
-                    <button class="fp-btn" data-action="export-csv">⬇ CSV</button>
-                    <button class="fp-btn" data-action="export-json" style="margin-left:4px">⬇ JSON</button>
-                    <button class="fp-btn" id="fp-copy" data-action="copy-permalink">🔗 Copy link</button>
-                    <button class="fp-btn" data-action="show-global-table">⊞ All countries</button>
-                    <button class="fp-btn" id="fp-compare" data-action="show-compare" title="Compare two countries side by side">⚖ Compare</button>
+                    <button class="btn-secondary btn-small" data-action="export-csv">Download CSV</button>
+                    <button class="btn-secondary btn-small" data-action="export-json">Download JSON</button>
+                    <button class="btn-secondary btn-small" id="fp-copy" data-action="copy-permalink">Copy link</button>
+                    <button class="btn-secondary btn-small" data-action="show-global-table">All countries</button>
+                    <button class="btn-secondary btn-small" id="fp-compare" data-action="show-compare" title="Compare two countries side by side">Compare</button>
                 </div>
 
-                <!-- Active filter chips: shows what is currently filtering the map -->
-                <div id="map-filter-chips" aria-live="polite" aria-label="Active filters" style="display:none; padding:6px 12px 8px; border-top:1px solid #eef0f8; flex-wrap:wrap; gap:4px; font-size:11px;"></div>
+                <!-- Active filter chips: what is currently filtering the map -->
+                <div id="map-filter-chips" role="group" aria-label="Active filters" hidden></div>
+                <div id="filter-status" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
             </div><!-- /fp-body -->
-        </div><!-- /filter-panel -->
+        </section><!-- /filter-panel -->
 
     </div><!-- /map -->
 
+    <!-- Mobile sidebar backdrop (a real button so it can be reached and named) -->
+    <button id="mobile-overlay" data-action="toggle-sidebar" aria-label="Close the country list" tabindex="-1"></button>
+
 </main><!-- /main -->
 
-<!-- ── Entity modal ────────────────────────────────────────────────────── -->
+<!-- ── Facility modal ──────────────────────────────────────────────────── -->
 <div class="modal fade" id="entity-modal" tabindex="-1" aria-hidden="true" aria-labelledby="modal-title">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="modal-title">Facility History</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="modal-title">Facility history</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body" id="modal-body"></div>
         </div>
@@ -262,60 +285,63 @@
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="about-modal-title">About this data</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="about-modal-title">About this data</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
 
-                <p class="about-byline">Created by <a href="https://www.fady.phd/" target="_blank" rel="noopener noreferrer">Dr Paul-Enguerrand Fady</a> for the <a href="https://www.longtermresilience.org/" target="_blank" rel="noopener noreferrer">Centre for Long-Term Resilience</a></p>
+                <p class="about-byline">
+                    <span class="about-project">A project of the Centre for Long-Term Resilience</span>
+                    Created by <a href="https://www.fady.phd/" target="_blank" rel="noopener noreferrer">Dr Paul-Enguerrand Fady</a> for the <a href="https://www.longtermresilience.org/" target="_blank" rel="noopener noreferrer">Centre for Long-Term Resilience</a>
+                </p>
 
-                <!-- FEATURE 10: counts populated dynamically by renderStats() in app.js -->
+                <!-- Counts and year range are filled from /api/stats by renderStats() in app.js -->
                 <p>This tool visualises structured data extracted from <strong>Biological Weapons Convention (BWC)
                 Confidence-Building Measure (CBM)</strong> submissions, downloaded from the UN BWC portal
-                (<a href="https://bwc-cbm.un.org" target="_blank" rel="noopener noreferrer">bwc-cbm.un.org</a>), spanning 1988–2026.
+                (<a href="https://bwc-cbm.un.org" target="_blank" rel="noopener noreferrer">bwc-cbm.un.org</a>), spanning <span id="about-year-range">1988–2026</span>.
                 The database contains structured data from <strong><span id="about-sub-count">…</span> documents</strong>
                 representing <strong><span id="about-country-count">…</span> countries</strong> that have declared
                 biological research facilities.</p>
 
-                <h6 class="about-heading">Layers</h6>
-                <p>Three types of declared facility are shown as map markers:</p>
-                <ul>
-                    <li><strong>Research facilities (Form A1)</strong> — declared biological research centres and laboratories, coloured by highest biosafety level (BSL-1 through BSL-4)</li>
-                    <li><strong>Defence facilities (Form A Part 2)</strong> — facilities supporting declared national biological defence programmes</li>
-                    <li><strong>Vaccine facilities (Form G)</strong> — declared vaccine production facilities</li>
+                <h3>Layers</h3>
+                <p>Three types of declared facility are shown as map markers. Each type has its own shape, so they can be told apart without colour:</p>
+                <ul class="about-key">
+                    <li><span class="mk mk-a1 mk-bsl3" aria-hidden="true"></span><strong>Research facilities (Form A1), circles</strong>: declared biological research centres and laboratories, shaded by highest biosafety level from light (BSL-1) to dark (BSL-4); BSL-4 circles are also larger and have a second ring</li>
+                    <li><span class="mk mk-a2" aria-hidden="true"></span><strong>Defence facilities (Form A Part 2), squares</strong>: facilities supporting declared national biological defence programmes</li>
+                    <li><span class="mk mk-g" aria-hidden="true"></span><strong>Vaccine facilities (Form G), diamonds</strong>: declared vaccine production facilities</li>
                 </ul>
 
-                <h6 class="about-heading">Map background (choropleth)</h6>
-                <p>Country shading encodes two things simultaneously: whether a country has submitted public CBMs,
-                and — for those that have — the proportion of those submissions that included substantive
-                <strong>Form A1 research facility declarations</strong>.</p>
-                <p>A country can submit a CBM without declaring any research facilities (e.g. submitting
-                "nothing to declare" for Form A1, or omitting it entirely). The blue scale only measures
-                A1 content, so <strong>a country with many submissions but no A1 declarations will appear
-                near-white</strong>, not blue.</p>
-                <ul>
-                    <li><strong>Dark → light blue</strong> — has public CBM submissions; shade reflects the share of submissions containing substantive Form A1 data (100% = darkest blue)</li>
-                    <li><strong>Grey</strong> — BWC state party (189 as of 2025) but no public CBM on record</li>
-                    <li><strong>Gold</strong> — BWC signatory but not yet ratified (Egypt, Haiti, Somalia, Syria)</li>
-                    <li><strong>Hatched</strong> — not a BWC member (Chad, Comoros, Djibouti, Eritrea, Israel, Micronesia, Namibia, South Sudan, Tuvalu)</li>
+                <h3>Map background (country shading)</h3>
+                <p>Country shading encodes two things at once: whether a country has submitted public CBMs,
+                and, for those that have, the share of those submissions that included a substantive return
+                for <strong>the form selected in the filter panel</strong> (Form A1, research facilities, unless you change it).</p>
+                <p>A country can submit a CBM without a substantive return for that form (for example by
+                submitting "nothing to declare", or omitting the form entirely). The teal scale only measures
+                the selected form, so <strong>a country with many submissions but no substantive returns for that form
+                will appear pale</strong>, not dark teal.</p>
+                <ul class="about-key">
+                    <li><span class="sw sw-choro-5" aria-hidden="true"></span><strong>Light to dark teal</strong>: has public CBM submissions; the shade reflects the share of submissions with a substantive return for the selected form (over 80% is darkest)</li>
+                    <li><span class="sw sw-none" aria-hidden="true"></span><strong>Plain grey</strong>: BWC state party (189 as of 2025) but no public CBM on record</li>
+                    <li><span class="sw sw-none sw-dots" aria-hidden="true"></span><strong>Dotted grey</strong>: BWC signatory but not yet ratified (Egypt, Haiti, Somalia, Syria)</li>
+                    <li><span class="sw sw-hatch" aria-hidden="true"></span><strong>Hatched</strong>: not a BWC member (Chad, Comoros, Djibouti, Eritrea, Israel, Micronesia, Namibia, South Sudan, Tuvalu)</li>
                 </ul>
-                <p>Hover over any country to see its name and BWC status. Click a blue country to open its detail panel.</p>
+                <p>Hover over any country to see its name and BWC status. Select a teal country to open its detail panel, or use the country list.</p>
 
-                <h6 class="about-heading">Restricted submissions <span class="badge ms-1" style="background:#5c3370;font-size:11px;vertical-align:middle">purple on map</span></h6>
+                <h3><span class="sw sw-restricted" aria-hidden="true"></span>Restricted submissions (olive on the map)</h3>
                 <p><strong>China, France, Russia, and India</strong> submit CBMs to the Implementation Support Unit (ISU)
                 but these are designated confidential and not publicly available. Their absence from the facility
                 data reflects a transparency designation, not non-participation.</p>
 
-                <h6 class="about-heading">Submission grid</h6>
-                <p>The coloured cells in each country's detail panel show submission status per year and form:</p>
-                <ul>
-                    <li><span style="display:inline-block;width:10px;height:10px;background:#1e7e45;border-radius:2px;vertical-align:middle;margin-right:4px"></span><strong>Green (substantive)</strong> — the country provided detailed data for this form (e.g. facility names, legislation details, programme descriptions)</li>
-                    <li><span style="display:inline-block;width:10px;height:10px;background:#e67e22;border-radius:2px;vertical-align:middle;margin-right:4px"></span><strong>Amber (limited)</strong> — the form was submitted but with incomplete or minimal content that could not be fully extracted</li>
-                    <li><span style="display:inline-block;width:10px;height:10px;background:#7a4010;border-radius:2px;vertical-align:middle;margin-right:4px"></span><strong>Orange (nothing to declare)</strong> — the country explicitly indicated it has nothing to report for this form — this is active participation, not an omission</li>
-                    <li><span style="display:inline-block;width:10px;height:10px;background:#1c1e2e;border:1px solid #3a3c50;border-radius:2px;vertical-align:middle;margin-right:4px"></span><strong>Dark (absent)</strong> — form absent from that submission</li>
+                <h3>Submission grid</h3>
+                <p>The cells in each country's detail panel show submission status per year and form. Each status has its own pattern as well as its own colour:</p>
+                <ul class="about-key">
+                    <li><span class="leg-swatch td-sub" aria-hidden="true"></span><strong>Solid (substantive)</strong>: the country provided detailed data for this form (e.g. facility names, legislation details, programme descriptions)</li>
+                    <li><span class="leg-swatch td-ltd" aria-hidden="true"></span><strong>Dotted (limited)</strong>: the form was submitted but with incomplete or minimal content that could not be fully extracted</li>
+                    <li><span class="leg-swatch td-ntd" aria-hidden="true"></span><strong>Striped (nothing to declare)</strong>: the country explicitly indicated it has nothing to report for this form. This is active participation, not an omission</li>
+                    <li><span class="leg-swatch td-abs" aria-hidden="true"></span><strong>Empty (absent)</strong>: form absent from that submission</li>
                 </ul>
 
-                <h6 class="about-heading">Submission counts</h6>
+                <h3>Submission counts</h3>
                 <p>The <strong>"Submissions"</strong> column in the All Countries table and the comparison view counts
                 the number of <strong>distinct years</strong> in which a country filed at least one CBM document.
                 Countries that submit in multiple languages (e.g. Canada submits in both English and French)
@@ -324,49 +350,57 @@
                 earliest available submissions date from 2011 (when the revised template was adopted).
                 Historical records before 2011 are available for some countries.</p>
 
-                <h6 class="about-heading">Transparency index</h6>
+                <h3>Transparency index</h3>
                 <p>The transparency score (0–100) shown per country is a weighted composite of three factors:</p>
                 <ul>
-                    <li><strong>Regularity (40%)</strong> — ratio of years with submissions to total years since first submission.
+                    <li><strong>Regularity (40%)</strong>: ratio of years with submissions to total years since first submission.
                     A country that has submitted every year since its first CBM scores 1.0; one that skips years scores lower.</li>
-                    <li><strong>Substantive A1 rate (40%)</strong> — share of submissions that contain substantive Form A1
+                    <li><strong>Substantive A1 rate (40%)</strong>: share of submissions that contain substantive Form A1
                     research facility declarations (as opposed to "nothing to declare" or absent).</li>
-                    <li><strong>Recency (20%)</strong> — 1.0 if the country submitted within the last 3 years, 0.5 if 4–6 years ago,
+                    <li><strong>Recency (20%)</strong>: 1.0 if the country submitted within the last 3 years, 0.5 if 4–6 years ago,
                     0.1 otherwise.</li>
                 </ul>
                 <p>This distinguishes procedural participation (submitting "nothing to declare" every year) from
                 substantive transparency (detailed facility declarations with consistent reporting).</p>
 
-                <h6 class="about-heading">Data extraction</h6>
+                <h3>Data extraction</h3>
                 <p>All structured information (facility names, locations, containment levels, organisational details)
                 was extracted from PDF documents by a <strong>large language model (Anthropic Claude Sonnet)</strong>.
                 Extraction confidence scores (0–1) are shown per facility where available. Errors and omissions
                 are possible, particularly for scanned or non-English submissions.</p>
-                <p class="small" style="color:var(--text-secondary)">Extraction accuracy has been verified by manual spot-check against source PDFs. Confidence scores (0&ndash;1) are shown per facility where available. Records with confidence below 0.5 should be treated with caution.</p>
-                <p class="small" style="color:var(--text-secondary)">Facilities are matched across submission years using fuzzy name matching (85% similarity threshold). A canonical entity like &ldquo;USA_001&rdquo; may represent the same laboratory reported under slightly different names in different years.</p>
+                <p class="note">Extraction accuracy has been verified by manual spot-check against source PDFs. Confidence scores (0&ndash;1) are shown per facility where available. Records with confidence below 0.5 should be treated with caution.</p>
+                <p class="note">Facilities are matched across submission years using fuzzy name matching (85% similarity threshold). A canonical entity like &ldquo;USA_001&rdquo; may represent the same laboratory reported under slightly different names in different years.</p>
 
-                <h6 class="about-heading">Geocoding</h6>
+                <h3>Geocoding</h3>
                 <p>Facility locations are geocoded using <strong>OpenStreetMap Nominatim</strong> from the address
                 and city fields declared in each submission. Match confidence is rated:</p>
                 <ul>
-                    <li><strong>High</strong> (importance &gt; 0.6) — specific building or address match</li>
-                    <li><strong>Medium</strong> (0.3–0.6) — neighbourhood or district match</li>
-                    <li><strong>Low</strong> (&lt; 0.3) — city-level or coarser; may be inaccurate by tens of kilometres</li>
+                    <li><strong>High</strong> (importance &gt; 0.6): specific building or address match</li>
+                    <li><strong>Medium</strong> (0.3–0.6): neighbourhood or district match</li>
+                    <li><strong>Low</strong> (&lt; 0.3): city-level or coarser; may be inaccurate by tens of kilometres</li>
                 </ul>
                 <p>Facilities without a geocodable address or city are <strong>not shown on the map</strong>
-                (~3% of records). Use the filter panel to hide low-confidence geocodes.</p>
+                (<span id="about-ungeocoded">~3%</span> of records). Use the filter panel to hide low-confidence locations.</p>
 
-                <h6 class="about-heading">Programmatic access</h6>
+                <h3>Programmatic access</h3>
                 <p>The underlying data is served by a JSON REST API under <code>/api/</code>
                 (for example <code>/api/countries</code> and <code>/api/map/facilities</code>),
                 which the dashboard itself uses. The "CSV" and "JSON" buttons in the filter
                 panel export the current selection.</p>
 
-                <h5 class="mt-4" style="color:var(--text-primary)">Glossary</h5>
-                <dl class="small" style="color:var(--text-secondary)">
+                <h3>Privacy</h3>
+                <p>This site sets no cookies. Visits are counted with Umami analytics, which also sets no cookies;
+                browsers that send a Do Not Track signal are not counted.
+                Map tiles are loaded from Esri (server.arcgisonline.com) and the page's code libraries from
+                jsDelivr and unpkg, so those services see your IP address, as any website you load files from does.
+                Questions you type into the search box are sent to Anthropic's Claude to be answered, so do not
+                include personal information in them.</p>
+
+                <h3>Glossary</h3>
+                <dl class="small">
                   <dt>BWC</dt><dd>Biological Weapons Convention (entered into force 1975)</dd>
-                  <dt>CBM</dt><dd>Confidence-Building Measure — annual transparency reports submitted by BWC states parties</dd>
-                  <dt>BSL-1 / 2 / 3 / 4</dt><dd>Biosafety Levels — containment standards for handling pathogens. BSL-4 is the highest, for the most dangerous agents (e.g. Ebola, Marburg).</dd>
+                  <dt>CBM</dt><dd>Confidence-Building Measure: annual transparency reports submitted by BWC states parties</dd>
+                  <dt>BSL-1 / 2 / 3 / 4</dt><dd>Biosafety Levels: containment standards for handling pathogens. BSL-4 is the highest, for the most dangerous agents (e.g. Ebola, Marburg).</dd>
                   <dt>Form A1</dt><dd>Research centres and laboratories declaration</dd>
                   <dt>Form A2</dt><dd>National biological defence research and development programme</dd>
                   <dt>Form E</dt><dd>Legislation, regulations, and other measures related to the BWC</dd>
@@ -378,31 +412,32 @@
                 </dl>
 
                 <hr>
-                <p class="text-muted small">Data extracted and processed as part of academic research on BWC transparency.
+                <p class="note">Data extracted and processed as part of academic research on BWC transparency.
                 Not an official UN or ISU product. All source documents are publicly available
                 at <a href="https://bwc-cbm.un.org" target="_blank" rel="noopener noreferrer">bwc-cbm.un.org</a>.</p>
             </div>
             <div class="modal-footer about-theme-footer">
-                <span class="about-theme-label">Theme</span>
-                <div role="radiogroup" aria-label="Theme" class="theme-seg">
-                    <button id="theme-btn-dark" role="radio" aria-checked="true" class="theme-seg-btn">🌙 Dark</button>
-                    <button id="theme-btn-light" role="radio" aria-checked="false" class="theme-seg-btn">☀ Light</button>
+                <span class="about-theme-label" id="theme-label">Theme</span>
+                <div class="theme-seg" role="group" aria-labelledby="theme-label">
+                    <button id="theme-btn-light" class="btn-secondary btn-small" data-action="set-theme" data-theme-choice="light" aria-pressed="true">Light</button>
+                    <button id="theme-btn-dark" class="btn-secondary btn-small" data-action="set-theme" data-theme-choice="dark" aria-pressed="false">Dark</button>
+                    <button id="theme-btn-system" class="btn-secondary btn-small" data-action="set-theme" data-theme-choice="system" aria-pressed="false">Same as device</button>
                 </div>
             </div>
         </div>
     </div>
 </div>
 
-<!-- ── FEATURE 5: Global trends modal ──────────────────────────────────── -->
+<!-- ── Global trends modal ──────────────────────────────────────────────── -->
 <div class="modal fade" id="trends-modal" tabindex="-1" aria-hidden="true" aria-labelledby="trends-modal-title">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="trends-modal-title">Global Trends</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="trends-modal-title">Global trends</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body" id="trends-body">
-                <div class="text-center py-4 text-muted">Loading…</div>
+                <div class="msg-empty">Loading…</div>
             </div>
         </div>
     </div>
@@ -413,17 +448,20 @@
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="ai-query-modal-title">🤖 Ask about CBM data</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="ai-query-modal-title">Ask about CBM data</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
-                <p class="text-muted small mb-2">Ask any question about CBM submissions, facilities, legislation, or defence programmes. Examples: "When did Austria submit Form A1?", "BSL-4 labs in Europe", "Which countries lack biosafety laws?"</p>
+                <p class="dialog-intro">Ask any question about CBM submissions, facilities, legislation, or defence programmes. Examples: "When did Austria submit Form A1?", "BSL-4 labs in Europe", "Which countries lack biosafety laws?"</p>
                 <div class="ai-query-input-wrap">
-                    <input id="ai-query-input" type="text" class="ai-query-input"
-                           placeholder="e.g. When did Austria submit Form A1?">
-                    <button class="ai-query-btn" id="ai-query-submit" data-action="run-ai-query">Search</button>
+                    <label for="ai-query-input" class="visually-hidden">Your question</label>
+                    <input id="ai-query-input" type="text" class="field ai-query-input"
+                           placeholder="e.g. When did Austria submit Form A1?" aria-describedby="ai-query-hint ai-privacy-note">
+                    <button class="btn-primary" id="ai-query-submit" data-action="run-ai-query">Search</button>
                 </div>
-                <div id="ai-query-rationale" class="ai-query-rationale" style="display:none"></div>
+                <div id="ai-query-hint" class="field-hint" role="status"></div>
+                <p id="ai-privacy-note" class="note ai-privacy">Your question is sent to Anthropic's Claude to be answered. Please do not include personal information.</p>
+                <div id="ai-query-status" class="visually-hidden" role="status" aria-atomic="true"></div>
                 <div id="ai-query-results"></div>
             </div>
         </div>
@@ -435,12 +473,13 @@
     <div class="modal-dialog modal-xl modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="global-table-modal-title">All Countries — Submission Overview</h5>
-                <button type="button" id="gt-modal-close" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="global-table-modal-title">All countries: submission overview</h2>
+                <button type="button" id="gt-modal-close" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body p-0" id="gt-tbody">
-                <div class="text-center py-4 text-muted">Loading…</div>
+                <div class="msg-empty">Loading…</div>
             </div>
+            <div id="gt-status" class="visually-hidden" role="status"></div>
         </div>
     </div>
 </div>
@@ -450,26 +489,26 @@
     <div class="modal-dialog modal-xl modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="compare-modal-title">Country Comparison</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="compare-modal-title">Country comparison</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
                 <div class="cmp-selector-row">
                     <div class="cmp-selector-wrap">
                         <label class="cmp-selector-label" for="cmp-country-a">Country A</label>
-                        <select id="cmp-country-a" class="cmp-select">
-                            <option value="">— select country —</option>
+                        <select id="cmp-country-a" class="field cmp-select">
+                            <option value="">Select a country</option>
                         </select>
                     </div>
-                    <div class="cmp-vs">vs</div>
+                    <div class="cmp-vs" aria-hidden="true">vs</div>
                     <div class="cmp-selector-wrap">
                         <label class="cmp-selector-label" for="cmp-country-b">Country B</label>
-                        <select id="cmp-country-b" class="cmp-select">
-                            <option value="">— select country —</option>
+                        <select id="cmp-country-b" class="field cmp-select">
+                            <option value="">Select a country</option>
                         </select>
                     </div>
                 </div>
-                <div id="cmp-body"><div class="text-center text-muted py-4">Select two countries above to compare.</div></div>
+                <div id="cmp-body" aria-live="polite"><div class="msg-empty">Select two countries above to compare.</div></div>
             </div>
         </div>
     </div>
@@ -480,34 +519,35 @@
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="review-modal-title">🚩 Review Queue</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h2 class="modal-title" id="review-modal-title">Review queue</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body p-0" id="review-modal-body">
-                <div class="text-center py-4 text-muted">Loading…</div>
+                <div class="msg-empty">Loading…</div>
             </div>
         </div>
     </div>
 </div>
 
-<!-- ── SVG pattern defs (hatch for no-data countries) ───────────────────── -->
-<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+<!-- ── SVG patterns for the map (hatch: not a BWC member; dots: signatory) ── -->
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false">
     <defs>
-        <pattern id="country-hatch" x="0" y="0" width="8" height="8"
+        <pattern id="country-hatch" x="0" y="0" width="6" height="6"
                  patternUnits="userSpaceOnUse" patternTransform="rotate(45 0 0)">
-            <line x1="0" y1="0" x2="0" y2="8" stroke="#c8c8c8" stroke-width="1.5"/>
+            <line x1="0" y1="0" x2="0" y2="6" stroke-width="1.2"/>
+        </pattern>
+        <pattern id="country-dots" x="0" y="0" width="5" height="5" patternUnits="userSpaceOnUse">
+            <rect width="5" height="5"/>
+            <circle cx="2.5" cy="2.5" r="1"/>
         </pattern>
     </defs>
 </svg>
-
-<!-- ── Mobile sidebar backdrop ─────────────────────────────────────────── -->
-<div id="mobile-overlay" data-action="toggle-sidebar" role="button" aria-label="Close sidebar" tabindex="0"></div>
 
 <!-- ── Scripts ─────────────────────────────────────────────────────────── -->
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" integrity="sha384-eXVCORTRlv4FUUgS/xmOyr66XBVraen8ATNLMESp92FKXLAMiKkerixTiBvXriZr" crossorigin="anonymous"></script>
-<script src="/static/app.js?v=20261026b"></script>
+<script src="/static/app.js?v=20261222a"></script>
 
 </body>
 </html>

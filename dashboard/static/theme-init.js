@@ -1,10 +1,11 @@
-// Restore saved theme before CSS renders — prevents flash of wrong theme.
-// This file is loaded synchronously (no defer/async) before the CSS links.
+// Set the theme before the CSS renders, so the page never flashes in the wrong theme.
+// A saved choice wins; with nothing saved, follow the device's light/dark setting.
+// Loaded synchronously (no defer/async) before the CSS links.
 (function () {
-    try {
-        var t = localStorage.getItem('cbm-theme');
-        if (t === 'light' || t === 'dark') {
-            document.documentElement.dataset.theme = t;
-        }
-    } catch (e) {}
+    var t = null;
+    try { t = localStorage.getItem('cbm-theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') {
+        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    }
+    document.documentElement.dataset.theme = t;
 })();

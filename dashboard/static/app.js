@@ -11,12 +11,20 @@ const RESTRICTED_NAMES = new Set(['France']);
 // Maps ISO3 → 'restricted' | 'signatory' | 'non_party'; absence = full BWC state party.
 let bwcMembership = {};
 
+// Read a colour from the stylesheet. Every colour is a named CSS variable, set once
+// per theme in style.css; Leaflet needs actual colour strings for the country shapes,
+// so they are read here and re-read when the theme changes.
+function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
 // Choropleth layer styles — shared between loadChoropleth() and updateChoropleth()
-const CHORO_STYLE_RESTRICTED  = { fillColor: '#5c3370', fillOpacity: 0.65, weight: 0.5, color: '#999',    opacity: 0.6 };
-const CHORO_STYLE_CBM         = (fillColor) => ({ fillColor, fillOpacity: 0.7,  weight: 0.5, color: '#aaa',    opacity: 0.6 });
-const CHORO_STYLE_NON_PARTY   = { fillColor: 'url(#country-hatch)', fillOpacity: 1,    weight: 0.5, color: '#bbb',    opacity: 0.5 };
-const CHORO_STYLE_SIGNATORY   = { fillColor: '#d4b870', fillOpacity: 0.55, weight: 0.6, color: '#b09040', opacity: 0.6 };
-const CHORO_STYLE_NO_DATA     = { fillColor: '#b8bdd0', fillOpacity: 0.55, weight: 0.5, color: '#8890a0', opacity: 0.6 };
+const _choroBase = () => ({ weight: 0.5, color: cssVar('--choro-outline'), opacity: 0.7 });
+const CHORO_STYLE_RESTRICTED  = () => ({ ..._choroBase(), fillColor: cssVar('--choro-restricted'), fillOpacity: 0.8 });
+const CHORO_STYLE_CBM         = (step) => ({ ..._choroBase(), fillColor: cssVar(`--choro-${step}`), fillOpacity: 0.8 });
+const CHORO_STYLE_NON_PARTY   = () => ({ ..._choroBase(), fillColor: 'url(#country-hatch)', fillOpacity: 1 });
+const CHORO_STYLE_SIGNATORY   = () => ({ ..._choroBase(), fillColor: 'url(#country-dots)', fillOpacity: 0.8 });
+const CHORO_STYLE_NO_DATA     = () => ({ ..._choroBase(), fillColor: cssVar('--choro-none'), fillOpacity: 0.7 });
 
 // Map tile URLs for light / dark themes. Esri Canvas basemaps are keyless;
 // CARTO basemaps started serving "API KEY REQUIRED" watermark tiles in 2026.
@@ -111,32 +119,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     initSearch();
     initStaticListeners();
     initEventDelegation();
+    initTabKeys();
     restoreFromHash();
 
     // Show skeleton loading in the country list while data fetches
     const _countryListEl = document.getElementById('country-list');
     if (_countryListEl) _showSkeleton(_countryListEl, 8);
-
-    // Theme segmented control in About modal
-    const themeDark  = document.getElementById('theme-btn-dark');
-    const themeLight = document.getElementById('theme-btn-light');
-    if (themeDark && themeLight) {
-        themeDark.addEventListener('click', () => {
-            applyTheme('dark');
-            themeDark.setAttribute('aria-checked', 'true');
-            themeLight.setAttribute('aria-checked', 'false');
-        });
-        themeLight.addEventListener('click', () => {
-            applyTheme('light');
-            themeLight.setAttribute('aria-checked', 'true');
-            themeDark.setAttribute('aria-checked', 'false');
-        });
-        document.getElementById('about-modal').addEventListener('show.bs.modal', () => {
-            const current = document.documentElement.dataset.theme || 'dark';
-            themeDark.setAttribute('aria-checked', String(current === 'dark'));
-            themeLight.setAttribute('aria-checked', String(current === 'light'));
-        });
-    }
 
     try {
         const _INIT_DEFAULTS = [
@@ -193,11 +181,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         computeLatestFacilityYears();  // for lapsed declarations feature
         applyFilters();
         addLegend();
-        // On mobile the legend body starts hidden via CSS; sync the toggle button
-        if (window.innerWidth <= 768) {
-            const legBtn = document.querySelector('.leg-toggle');
-            if (legBtn) { legBtn.textContent = '▲'; legBtn.title = 'Show legend'; }
-        }
         loadChoropleth();
 
         // Review queue badge: non-critical, fire-and-forget
@@ -205,7 +188,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (e) {
         console.error('Init failed:', e);
         document.getElementById('country-list').innerHTML =
-            '<div class="side-placeholder" style="color:#c0392b">Failed to load — is the API running?</div>';
+            '<div class="side-placeholder"><span class="msg-error">The data could not be loaded. Please reload the page in a minute.</span></div>';
     }
 
     // Prevent map interaction through the filter panel
@@ -213,14 +196,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     L.DomEvent.disableClickPropagation(fp);
     L.DomEvent.disableScrollPropagation(fp);
 
-    // Mobile: start with sidebar and filter panel collapsed
+    // Mobile: start with sidebar, filter panel and legend collapsed
     if (window.innerWidth < 768) {
-        const sb  = document.getElementById('sidebar');
-        const tab = document.getElementById('sidebar-tab');
-        sb.classList.add('collapsed');
-        tab.textContent = '▶';
-        tab.title = 'Expand sidebar';
+        setSidebarCollapsed(true);
         if (!filterCollapsed) toggleFilterPanel();
+        const legBtn = document.querySelector('.leg-toggle');
+        if (legBtn) setLegendOpen(legBtn, false);
     }
 });
 
@@ -261,19 +242,25 @@ let _stats = null; // kept so updateStatsBar() can re-render after layer toggles
 /** Render global statistics in the stats bar. */
 function renderStats(s) {
     _stats = s;
+    const n = v => Number(v || 0).toLocaleString('en-GB');
     document.getElementById('stats-bar').innerHTML =
-        `<span id="stat-a1">${(s.total_unique_facilities || 0).toLocaleString()} research</span>` +
+        `<span id="stat-a1">${n(s.total_unique_facilities)} research</span>` +
         `<span id="stat-a1-sep">&nbsp;·&nbsp;</span>` +
-        `<span id="stat-a2">${(s.total_unique_defence || 0).toLocaleString()} defence</span>` +
+        `<span id="stat-a2">${n(s.total_unique_defence)} defence</span>` +
         `<span id="stat-a2-sep">&nbsp;·&nbsp;</span>` +
-        `<span id="stat-g">${(s.total_unique_vaccine || 0).toLocaleString()} vaccine</span>` +
+        `<span id="stat-g">${n(s.total_unique_vaccine)} vaccine</span>` +
         `<span id="stat-g-sep">&nbsp;·&nbsp;</span>` +
-        `${s.total_countries ?? 0} countries`;
-    // populate About modal dynamic counts
-    const subEl = document.getElementById('about-sub-count');
-    const cntEl = document.getElementById('about-country-count');
-    if (subEl) subEl.textContent = s.total_submissions;
-    if (cntEl) cntEl.textContent = s.total_countries;
+        `${n(s.total_countries)} countries`;
+    // About dialog: counts, year range and the share not on the map come from /api/stats,
+    // so they stay right after each annual data load.
+    const set = (id, v) => { const el = document.getElementById(id); if (el && v != null) el.textContent = v; };
+    set('about-sub-count', s.total_submissions);
+    set('about-country-count', s.total_countries);
+    if (s.year_min && s.year_max) set('about-year-range', `${s.year_min}–${s.year_max}`);
+    if (s.total_facility_years && s.geocoded_facility_years != null) {
+        const missing = 1 - s.geocoded_facility_years / s.total_facility_years;
+        set('about-ungeocoded', `about ${Math.max(1, Math.round(missing * 100))}%`);
+    }
     updateStatsBar();
 }
 
@@ -284,8 +271,8 @@ function updateStatsBar() {
         const el  = document.getElementById(`stat-${key}`);
         const sep = document.getElementById(`stat-${key}-sep`);
         const show = STATE.layers[layer];
-        if (el)  el.style.display  = show ? '' : 'none';
-        if (sep) sep.style.display = show ? '' : 'none';
+        if (el)  el.hidden  = !show;
+        if (sep) sep.hidden = !show;
     });
 }
 
@@ -293,21 +280,56 @@ function updateStatsBar() {
 
 // ── Theme ──────────────────────────────────────────────────────────────────
 
-function initTheme() {
-    // theme-init.js already applied the saved theme before CSS rendered.
-    // Read localStorage again as a fallback in case that script was blocked.
-    let theme = document.documentElement.dataset.theme || 'dark';
+const _systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+
+function _savedTheme() {
     try {
         const saved = localStorage.getItem('cbm-theme');
-        if (saved === 'light' || saved === 'dark') theme = saved;
+        if (saved === 'light' || saved === 'dark') return saved;
     } catch (_) {}
-    document.documentElement.dataset.theme = theme;
+    return null;
 }
 
-function applyTheme(theme) {
+function initTheme() {
+    // theme-init.js already applied the theme before CSS rendered. Repeat the same
+    // rule here in case that script was blocked: a saved choice, else the device setting.
+    const theme = _savedTheme() || (_systemDark.matches ? 'dark' : 'light');
     document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem('cbm-theme', theme); } catch (_) {}
+    _syncThemeControls();
+    // Follow the device setting live, unless the visitor has chosen a theme here
+    _systemDark.addEventListener('change', () => {
+        if (!_savedTheme()) applyTheme(_systemDark.matches ? 'dark' : 'light', false);
+    });
+}
+
+/** Switch theme. `save` false = follow the device (nothing stored). */
+function applyTheme(theme, save = true) {
+    document.documentElement.dataset.theme = theme;
+    try {
+        if (save) localStorage.setItem('cbm-theme', theme);
+        else localStorage.removeItem('cbm-theme');
+    } catch (_) {}
     _swapTile(theme);
+    restyleChoropleth();
+    _syncThemeControls();
+}
+
+/** Theme choice from the About dialog: 'light', 'dark' or 'system'. */
+function setThemeChoice(choice) {
+    if (choice === 'system') applyTheme(_systemDark.matches ? 'dark' : 'light', false);
+    else applyTheme(choice, true);
+}
+
+function _syncThemeControls() {
+    const theme = document.documentElement.dataset.theme;
+    const saved = _savedTheme();
+    const toggle = document.getElementById('theme-toggle');
+    if (toggle) toggle.setAttribute('aria-pressed', String(theme === 'dark'));
+    [['theme-btn-light', saved === 'light'], ['theme-btn-dark', saved === 'dark'], ['theme-btn-system', !saved]]
+        .forEach(([id, on]) => {
+            const b = document.getElementById(id);
+            if (b) b.setAttribute('aria-pressed', String(on));
+        });
 }
 
 function _swapTile(theme) {
@@ -351,7 +373,7 @@ function initMap() {
     map.setMinZoom(_fitWorldMinZoom());
     map.setView([20, 0], map.getMinZoom());
     map.on('resize', () => map.setMinZoom(_fitWorldMinZoom()));
-    const theme = document.documentElement.dataset.theme || 'dark';
+    const theme = document.documentElement.dataset.theme || 'light';
     _tileLayer = _makeTileLayer(theme).addTo(map);
     L.control.zoom({ position: 'topright' }).addTo(map);
 }
@@ -362,21 +384,38 @@ function initClusters() {
             showCoverageOnHover: false,
             maxClusterRadius: 40,
             chunkedLoading: true,
+            // Plain navy/cream bubble with the count (a number, never data text)
+            iconCreateFunction: cluster => L.divIcon({
+                html: `<div><span>${Number(cluster.getChildCount())}</span></div>`,
+                className: 'marker-cluster',
+                iconSize: L.point(40, 40),
+            }),
         });
         map.addLayer(CLUSTERS[layer]);
     }
 }
 
-// ── Colour helpers ─────────────────────────────────────────────────────────
+// ── Marker shape and BSL helpers ───────────────────────────────────────────
+// Layers differ by shape (circle / square / diamond). Research markers show the
+// BSL level as an ordered light-to-dark ramp, and BSL-4 is larger with a ring.
+// The colours themselves live in style.css (--bsl-1 … --bsl-4, --layer-a2, --layer-g).
 
-function bslColor(containment) {
-    if (!containment) return '#95a5a6';
-    const u = containment.toUpperCase();
-    if (u.includes('4')) return '#c0392b';
-    if (u.includes('3')) return '#e67e22';
-    if (u.includes('2')) return '#f39c12';
-    if (u.includes('1')) return '#27ae60';
-    return '#95a5a6';
+function bslClass(containment) {
+    const b = normalizeBsl(containment);
+    return b === 'unknown' ? 'mk-bsl0' : 'mk-' + b.replace('-', '').toLowerCase();
+}
+
+/** Small inline marker shape, matching the map, for lists, pop-ups and the key. */
+function markHtml(layer, containment) {
+    if (layer === 'A2') return '<span class="mk mk-a2" aria-hidden="true"></span>';
+    if (layer === 'G')  return '<span class="mk mk-g" aria-hidden="true"></span>';
+    return `<span class="mk mk-a1 ${bslClass(containment)}" aria-hidden="true"></span>`;
+}
+
+/** A BSL value as a shape plus its text, e.g. ● BSL-3. Text is always in the ink colour. */
+function bslTag(containment) {
+    if (!containment) return '';
+    return `<span class="bsl-tag">${markHtml('A1', containment)}${esc(containment)}</span>`;
 }
 
 function normalizeBsl(containment) {
@@ -389,21 +428,24 @@ function normalizeBsl(containment) {
     return 'unknown';
 }
 
-function markerOptions(layer, feature) {
+/** Leaflet icon for one facility: an HTML shape styled by style.css, so it follows the theme. */
+function markerIcon(layer, feature) {
     const p = feature.properties;
-    // bubblingMouseEvents: false ensures a marker click never falls through to the
-    // choropleth country layer underneath, preventing accidental country navigation.
-    const base = { color: '#fff', weight: 1.5, opacity: 1, fillOpacity: 0.85, bubblingMouseEvents: false };
-
-    // Lapsed facility: muted, dashed border, distinct from active markers
-    if (layer === 'A1' && STATE.showLapsed && _lapsedIds.has(p.id)) {
-        return { ...base, radius: 7, fillColor: '#999999', fillOpacity: 0.6,
-                 color: '#bbb', weight: 1.5, dashArray: '3,3' };
-    }
-
-    if (layer === 'A1') return { ...base, radius: 8, fillColor: bslColor(p.containment) };
-    if (layer === 'A2') return { ...base, radius: 7, fillColor: '#8b1a1a' };
-    return                       { ...base, radius: 7, fillColor: '#0a7a6a' };
+    let cls;
+    if (layer === 'A1' && STATE.showLapsed && _lapsedIds.has(p.id)) cls = 'mk mk-a1 mk-lapsed';
+    else if (layer === 'A1') cls = `mk mk-a1 ${bslClass(p.containment)}`;
+    else if (layer === 'A2') cls = 'mk mk-a2';
+    else cls = 'mk mk-g';
+    const big = cls.includes('mk-bsl4');
+    const size = big ? 30 : 22;
+    return L.divIcon({
+        html: `<span class="${cls}"></span>`,
+        className: 'mk-wrap',
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+        tooltipAnchor: [0, -size / 2],
+        popupAnchor: [0, -size / 2],
+    });
 }
 
 // ── Filter logic ───────────────────────────────────────────────────────────
@@ -459,7 +501,7 @@ function computeLapsedIds() {
 function onLapsedToggle() {
     STATE.showLapsed = document.getElementById('lapsed-toggle').checked;
     const row = document.getElementById('lapsed-threshold-row');
-    if (row) row.style.display = STATE.showLapsed ? 'block' : 'none';
+    if (row) row.hidden = !STATE.showLapsed;
     // Lapsed mode ignores the year filter (always shows latest per facility)
     if (STATE.showLapsed && STATE.year !== null) {
         // Force to "all years" mode
@@ -521,15 +563,20 @@ function applyFilters() {
         const leafletLayers = L.geoJSON(
             { type: 'FeatureCollection', features: visible },
             {
-                pointToLayer: (f, ll) => L.circleMarker(ll, markerOptions(layer, f)),
+                // keyboard: false — hundreds of map markers would each be a tab stop;
+                // the country list is the keyboard route to the same records.
+                // bubblingMouseEvents: false keeps a marker click from reaching the
+                // country shape underneath.
+                pointToLayer: (f, ll) => L.marker(ll, {
+                    icon: markerIcon(layer, f), keyboard: false, bubblingMouseEvents: false,
+                }),
                 onEachFeature: (f, lyr) => {
-                    lyr.bindPopup(buildPopup(layer, f), { maxWidth: 280 });
+                    lyr.bindPopup(() => buildPopup(layer, f), { maxWidth: 300 });
                     // Hover tooltip: brief summary before committing to a click
-                    lyr.bindTooltip(buildHoverTooltip(layer, f), {
+                    lyr.bindTooltip(() => buildHoverTooltip(layer, f), {
                         permanent:   false,
                         direction:   'top',
                         sticky:      false,
-                        offset:      [0, -6],
                         opacity:     1,
                         className:   'marker-tooltip',
                     });
@@ -544,49 +591,58 @@ function applyFilters() {
     updateHash();
 }
 
+/** A small tooltip built with textContent (never parsed as HTML). */
+function tipEl(title, sub) {
+    const div = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = title;
+    div.appendChild(strong);
+    if (sub) {
+        const s = document.createElement('span');
+        s.className = 'tip-sub';
+        s.textContent = sub;
+        div.appendChild(s);
+    }
+    return div;
+}
+
 // Build a compact hover tooltip (shown on desktop mouse-over before click)
 function buildHoverTooltip(layer, feature) {
     const p = feature.properties;
     const name = p.name || '[Unnamed facility]';
     const yearStr = p.year ? ` · ${p.year}` : '';
-    if (layer === 'A1') {
-        const bsl = p.containment || 'Unknown containment';
-        const color = bslColor(p.containment);
-        return `<strong>${esc(name)}</strong>` +
-               `<div style="color:${color};font-size:11px">${esc(bsl)}${yearStr}</div>`;
-    }
-    if (layer === 'A2') {
-        return `<strong>${esc(name)}</strong>` +
-               `<div style="color:#c06060;font-size:11px">Defence facility${yearStr}</div>`;
-    }
-    return `<strong>${esc(name)}</strong>` +
-           `<div style="color:#60c0b0;font-size:11px">Vaccine facility${yearStr}</div>`;
+    const lapsed = layer === 'A1' && STATE.showLapsed && _lapsedIds.has(p.id) ? ' · lapsed' : '';
+    if (layer === 'A1') return tipEl(name, `Research, ${p.containment || 'containment unknown'}${yearStr}${lapsed}`);
+    if (layer === 'A2') return tipEl(name, `Defence facility${yearStr}`);
+    return tipEl(name, `Vaccine facility${yearStr}`);
 }
 
 function buildPopup(layer, feature) {
     const p = feature.properties;
     const loc = [p.city, p.country_name].filter(Boolean).join(', ');
-    const layerLabel = layer === 'A1' ? 'Research' : layer === 'A2' ? 'Defence' : 'Vaccine';
-    const color = layer === 'A1' ? bslColor(p.containment) : layer === 'A2' ? '#8b1a1a' : '#0a7a6a';
-    const badge = layer === 'A1'
-        ? `<span style="display:inline-block;padding:1px 7px;border-radius:4px;background:${color};color:#fff;font-size:11px">${esc(p.containment || 'Unknown')}</span>`
-        : `<span style="display:inline-block;padding:1px 7px;border-radius:4px;background:${color};color:#fff;font-size:11px">${layerLabel} facility</span>`;
+    const kind = layer === 'A1'
+        ? `<span class="bsl-tag">${markHtml('A1', p.containment)}Research, ${esc(p.containment || 'containment unknown')}</span>`
+        : layer === 'A2'
+        ? `<span class="bsl-tag">${markHtml('A2')}Defence facility</span>`
+        : `<span class="bsl-tag">${markHtml('G')}Vaccine facility</span>`;
 
     const historyLink = layer === 'A1'
-        ? `<br><a class="popup-link" href="#" data-action="show-entity" data-entity-id="${esc(p.id)}">Full history →</a>`
+        ? `<button type="button" class="link-btn" data-action="show-entity" data-entity-id="${esc(p.id)}">Full history</button>`
         : layer === 'G'
-        ? `<br><a class="popup-link" href="#" data-action="show-vaccine-entity" data-entity-id="${esc(p.id)}">Full history →</a>`
+        ? `<button type="button" class="link-btn" data-action="show-vaccine-entity" data-entity-id="${esc(p.id)}">Full history</button>`
+        : p.entity_id
+        ? `<button type="button" class="link-btn" data-action="show-defence-entity" data-entity-id="${esc(p.entity_id)}">Full history</button>`
         : '';
 
-    // FEATURE 2: agents preview line in popup (A1 only)
+    // Agents preview line (A1 only)
     const agentsLine = (layer === 'A1' && p.agents_summary)
-        ? `<div style="color:#6a8070;font-size:11px;margin-top:3px">${esc(p.agents_summary.slice(0, 80))}${p.agents_summary.length > 80 ? '…' : ''}</div>`
+        ? `<div class="popup-agents">${esc(p.agents_summary.slice(0, 80))}${p.agents_summary.length > 80 ? '…' : ''}</div>`
         : '';
 
     return `<div class="fac-popup">
-        <strong>${esc(p.name || 'Unnamed facility')}</strong>
+        <span class="fac-popup-name">${esc(p.name || 'Unnamed facility')}</span>
         <div class="popup-loc">${esc(loc)}</div>
-        ${badge} <small style="color:#888;margin-left:4px">declared ${p.year}</small>
+        <div class="popup-meta">${kind}<span class="decl">declared ${esc(p.year)}</span></div>
         ${agentsLine}
         ${historyLink}
     </div>`;
@@ -594,15 +650,19 @@ function buildPopup(layer, feature) {
 
 // ── Filter panel UI ────────────────────────────────────────────────────────
 
-function toggleSidebar() {
+function setSidebarCollapsed(collapsed) {
     const sidebar = document.getElementById('sidebar');
     const tab     = document.getElementById('sidebar-tab');
     const overlay = document.getElementById('mobile-overlay');
-    const collapsed = sidebar.classList.toggle('collapsed');
-    tab.textContent = collapsed ? '▶' : '◀';
-    tab.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
-    if (overlay) overlay.classList.toggle('show', !collapsed);
+    sidebar.classList.toggle('collapsed', collapsed);
+    tab.setAttribute('aria-expanded', String(!collapsed));
+    tab.title = collapsed ? 'Show the country list' : 'Hide the country list';
+    if (overlay) overlay.classList.toggle('show', !collapsed && window.innerWidth < 768);
     setTimeout(() => map && map.invalidateSize(), 260);
+}
+
+function toggleSidebar() {
+    setSidebarCollapsed(!document.getElementById('sidebar').classList.contains('collapsed'));
 }
 
 // On mobile, open the sidebar if it is currently collapsed (e.g. after tapping a map marker).
@@ -614,8 +674,11 @@ function ensureSidebarOpen() {
 
 function toggleFilterPanel() {
     filterCollapsed = !filterCollapsed;
-    document.getElementById('fp-body').style.display = filterCollapsed ? 'none' : '';
-    document.getElementById('fp-collapse').textContent = filterCollapsed ? '+' : '−';
+    document.getElementById('fp-body').hidden = filterCollapsed;
+    const btn = document.getElementById('fp-collapse');
+    btn.setAttribute('aria-expanded', String(!filterCollapsed));
+    btn.title = filterCollapsed ? 'Show filters' : 'Hide filters';
+    btn.querySelector('svg').style.transform = filterCollapsed ? 'rotate(180deg)' : '';
 }
 
 function onFilterChange() {
@@ -633,7 +696,7 @@ function onFilterChange() {
     const bslAllChecked = Object.values(STATE.bsl).every(Boolean);
     const otherLayersVisible = STATE.layers.A2 || STATE.layers.G;
     const warn = document.getElementById('bsl-warning');
-    if (warn) warn.style.display = (!bslAllChecked && otherLayersVisible) ? 'block' : 'none';
+    if (warn) warn.hidden = !(!bslAllChecked && otherLayersVisible);
 
     // Read geocode confidence
     STATE.hideLow = document.getElementById('hide-low').checked;
@@ -684,28 +747,15 @@ function clearAllFilters() {
     const lapsedToggle = document.getElementById('lapsed-toggle');
     if (lapsedToggle) lapsedToggle.checked = false;
     const lapsedRow = document.getElementById('lapsed-threshold-row');
-    if (lapsedRow) lapsedRow.style.display = 'none';
+    if (lapsedRow) lapsedRow.hidden = true;
     const bslWarn = document.getElementById('bsl-warning');
-    if (bslWarn) bslWarn.style.display = 'none';
-    updateActiveFilterChips(); // updates legacy chip area + calls updateActiveFiltersBar()
+    if (bslWarn) bslWarn.hidden = true;
+    updateActiveFilterChips();
     applyFilters();
+    _announceFilters('All filters cleared.');
 }
 
 function updateActiveFilterChips() {
-    // Legacy AI filter chip inside filter panel body (kept for backward compat)
-    const el = document.getElementById('active-filter-chips');
-    if (!el) return;
-    if (STATE.aiFilterIds) {
-        const n = STATE.aiFilterIds.size;
-        el.innerHTML =
-            `<span class="filter-chip">🤖 AI filter: ${n} facilit${n !== 1 ? 'ies' : 'y'} ` +
-            `<button class="filter-chip-clear" data-action="clear-ai-filter" title="Clear AI filter">×</button></span>`;
-        el.style.display = 'block';
-    } else {
-        el.innerHTML = '';
-        el.style.display = 'none';
-    }
-    // Also update the comprehensive active filters bar
     updateActiveFiltersBar();
 }
 
@@ -786,9 +836,7 @@ function startYearPlay() {
     // Jump immediately to starting year
     _setPlayYear(_playYears[_playIdx]);
 
-    btn.textContent = '⏸';
-    btn.title = 'Pause animation';
-    btn.classList.add('playing');
+    _setPlayButton(true);
 
     _playInterval = setInterval(() => {
         _playIdx++;
@@ -807,10 +855,22 @@ function _setPlayYear(year) {
 }
 
 function stopYearPlay() {
+    const wasPlaying = !!_playInterval;
     clearInterval(_playInterval);
     _playInterval = null;
+    _setPlayButton(false);
+    if (wasPlaying) updateActiveFiltersBar();   // announce the year it stopped on
+}
+
+/** Play/pause button: icon, name and tooltip change together (screen readers hear the same). */
+function _setPlayButton(playing) {
     const btn = document.getElementById('year-play');
-    if (btn) { btn.textContent = '▶'; btn.title = 'Animate through years'; btn.classList.remove('playing'); }
+    if (!btn) return;
+    const label = playing ? 'Pause year animation' : 'Play year animation';
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    btn.querySelector('.icon-play').hidden = playing;
+    btn.querySelector('.icon-pause').hidden = !playing;
 }
 
 let _yearInputTimer = null;
@@ -885,9 +945,7 @@ function exportCSV() {
             });
     }
 
-    const csv = rows.map(r =>
-        r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')
-    ).join('\n');
+    const csv = rows.map(csvRow).join('\n');
 
     // FEATURE 3: filename encodes active layers (e.g. cbm-A1-G-2023.csv)
     const layerStr = activeLayers.join('-');
@@ -989,69 +1047,60 @@ function restoreFromHash() {
 
 // ── Choropleth ─────────────────────────────────────────────────────────────
 
-function choroColor(rate) {
-    if (rate == null) return '#f5f5f5';
-    if (rate > 0.8)   return '#08519c';
-    if (rate > 0.6)   return '#2171b5';
-    if (rate > 0.4)   return '#4292c6';
-    if (rate > 0.2)   return '#74b4d8';
-    if (rate > 0)     return '#b0d0ed';
-    return '#f5f5f5';
+/** Ordered step 0–5 of the teal ramp for a submission rate (0 = no substantive returns). */
+function choroStep(rate) {
+    if (rate == null || !(rate > 0)) return 0;
+    if (rate > 0.8) return 5;
+    if (rate > 0.6) return 4;
+    if (rate > 0.4) return 3;
+    if (rate > 0.2) return 2;
+    return 1;
 }
 
 // FEATURE 4: Stored world GeoJSON so updateChoropleth() can re-render without re-fetching
 let _worldGeoJSON = null;
+// Rates the choropleth is currently showing (so a theme change can re-colour it)
+let _choroRates = null;
+
+/** Style and tooltip text for one country shape. */
+function _choroFor(iso3, name, rates) {
+    const isRestricted = bwcMembership[iso3] === 'restricted' || RESTRICTED_NAMES.has(name);
+    const d = rates[iso3];
+    if (isRestricted) return { style: CHORO_STYLE_RESTRICTED(), status: 'Submitted CBM (restricted, not public)', d: null };
+    if (d) {
+        const pct = d.a1_rate != null ? `, ${Math.round(+d.a1_rate * 100)}% with a substantive Form ${choroForm}` : '';
+        return { style: CHORO_STYLE_CBM(choroStep(+d.a1_rate)),
+                 status: `${d.submission_count} public submission${d.submission_count !== 1 ? 's' : ''}${pct}`, d };
+    }
+    if (bwcMembership[iso3] === 'non_party') return { style: CHORO_STYLE_NON_PARTY(), status: 'Not a BWC member', d: null };
+    if (bwcMembership[iso3] === 'signatory') return { style: CHORO_STYLE_SIGNATORY(), status: 'BWC signatory (signed, not ratified)', d: null };
+    return { style: CHORO_STYLE_NO_DATA(), status: 'BWC state party, no public CBM data', d: null };
+}
 
 /**
  * FEATURE 4: Apply a new set of compliance rates to the existing choropleth layer.
- * Updates both fill colours and tooltips. Called on initial load and on form change.
+ * Updates both fill colours and tooltips. Called on initial load, on form change and on theme change.
  * @param {Object} rates - Map of iso3 → {a1_rate, submission_count, country_name}
  */
 function updateChoropleth(rates) {
     if (!choroLayer) return;
+    _choroRates = rates;
     choroLayer.eachLayer(layer => {
-        const feature = layer.feature;
-        const iso3 = feature.properties['ISO3166-1-Alpha-3'];
-        const name = feature.properties.name;
-        const isRestricted = bwcMembership[iso3] === 'restricted' || RESTRICTED_NAMES.has(name);
-
-        if (!isRestricted) {
-            const d = rates[iso3];
-            let newStyle;
-            if (d) {
-                newStyle = CHORO_STYLE_CBM(choroColor(+d.a1_rate));
-            } else if (bwcMembership[iso3] === 'non_party') {
-                newStyle = CHORO_STYLE_NON_PARTY;
-            } else if (bwcMembership[iso3] === 'signatory') {
-                newStyle = CHORO_STYLE_SIGNATORY;
-            } else {
-                newStyle = CHORO_STYLE_NO_DATA;
-            }
-            layer.setStyle(newStyle);
-
-            // Update tooltip
-            const d2 = rates[iso3];
-            let bwcStatus;
-            if (d2) {
-                bwcStatus = `${d2.submission_count} public submission${d2.submission_count !== 1 ? 's' : ''}`;
-            } else if (bwcMembership[iso3] === 'non_party') {
-                bwcStatus = 'Not a BWC member';
-            } else if (bwcMembership[iso3] === 'signatory') {
-                bwcStatus = 'BWC signatory (signed, not ratified)';
-            } else {
-                bwcStatus = 'BWC state party — no public CBM data';
-            }
-            layer.setTooltipContent(`<strong>${name}</strong><br><small style="color:#888">${bwcStatus}</small>`);
-        }
+        const iso3 = layer.feature.properties['ISO3166-1-Alpha-3'];
+        const name = layer.feature.properties.name;
+        const c = _choroFor(iso3, name, rates);
+        layer.setStyle(c.style);
+        layer.setTooltipContent(tipEl(name, c.status));
     });
 
     // FEATURE 4: update legend title to reflect current form
-    const legendEl = document.querySelector('.map-legend');
-    if (legendEl) {
-        const titleEl = [...legendEl.querySelectorAll('.leg-title')]
-            .find(el => el.textContent.includes('SUBMISSION RATE'));
-        if (titleEl) titleEl.textContent = `SUBMISSION RATE (FORM ${choroForm})`;
-    }
+    const titleEl = document.getElementById('leg-rate-title');
+    if (titleEl) titleEl.textContent = `Share substantive, Form ${choroForm}`;
+}
+
+/** Re-read the theme's colours into the country shapes. */
+function restyleChoropleth() {
+    if (choroLayer && _choroRates) updateChoropleth(_choroRates);
 }
 
 /**
@@ -1085,55 +1134,15 @@ async function loadChoropleth() {
         }
         const world = _worldGeoJSON;
 
+        _choroRates = complianceRates;
         choroLayer = L.geoJSON(world, {
-            style: feature => {
-                const iso3 = feature.properties['ISO3166-1-Alpha-3'];
-                const name = feature.properties.name;
-                const isRestricted = bwcMembership[iso3] === 'restricted' || RESTRICTED_NAMES.has(name);
-                if (isRestricted) {
-                    return CHORO_STYLE_RESTRICTED;
-                }
-                const d = complianceRates[iso3];
-                if (d) {
-                    return CHORO_STYLE_CBM(choroColor(+d.a1_rate));
-                }
-                // No CBM data — style by BWC membership
-                if (bwcMembership[iso3] === 'non_party') {
-                    return CHORO_STYLE_NON_PARTY;
-                }
-                if (bwcMembership[iso3] === 'signatory') {
-                    return CHORO_STYLE_SIGNATORY;
-                }
-                // BWC state party but no public CBM data
-                return CHORO_STYLE_NO_DATA;
-            },
+            style: feature => _choroFor(feature.properties['ISO3166-1-Alpha-3'], feature.properties.name, complianceRates).style,
             onEachFeature: (feature, layer) => {
                 const iso3 = feature.properties['ISO3166-1-Alpha-3'];
                 const name = feature.properties.name;
-                const isRestricted = bwcMembership[iso3] === 'restricted' || RESTRICTED_NAMES.has(name);
-                const d = complianceRates[iso3];
-
-                let bwcStatus;
-                if (isRestricted) {
-                    bwcStatus = 'Submitted CBM (restricted — not public)';
-                } else if (d) {
-                    bwcStatus = `${d.submission_count} public submission${d.submission_count !== 1 ? 's' : ''}`;
-                } else if (bwcMembership[iso3] === 'non_party') {
-                    bwcStatus = 'Not a BWC member';
-                } else if (bwcMembership[iso3] === 'signatory') {
-                    bwcStatus = 'BWC signatory (signed, not ratified)';
-                } else {
-                    bwcStatus = 'BWC state party — no public CBM data';
-                }
-
-                layer.bindTooltip(
-                    `<strong>${name}</strong><br><small style="color:#888">${bwcStatus}</small>`,
-                    { sticky: true, className: 'choro-tip' }
-                );
-
-                if (!isRestricted && d) {
-                    layer.on('click', () => selectCountry(iso3));
-                }
+                const c = _choroFor(iso3, name, complianceRates);
+                layer.bindTooltip(tipEl(name, c.status), { sticky: true, className: 'choro-tip' });
+                if (c.d) layer.on('click', () => selectCountry(iso3));
             },
         });
 
@@ -1149,32 +1158,34 @@ async function loadChoropleth() {
 function addLegend() {
     const LegendControl = L.Control.extend({
         onAdd() {
-            const div = L.DomUtil.create('div', 'map-legend');
-            const dot = (c) => `<span class="legend-dot" style="background:${c}"></span>`;
-            const sq  = (c) => `<span class="legend-sq"  style="background:${c}"></span>`;
-            const hatch = `<span class="legend-sq legend-hatch"></span>`;
+            const div = L.DomUtil.create('section', 'map-legend');
+            div.setAttribute('aria-labelledby', 'leg-heading');
+            const row = (mark, label) => `<div class="leg-row">${mark}${label}</div>`;
+            const sw = cls => `<span class="sw ${cls}" aria-hidden="true"></span>`;
             div.innerHTML =
                 `<div class="leg-header">
-                    <span class="leg-header-title">Legend</span>
-                    <button class="leg-toggle" data-action="toggle-legend" title="Hide legend">▼</button>
+                    <h2 class="leg-header-title m-0" id="leg-heading">Key</h2>
+                    <button class="btn-secondary btn-small leg-toggle" data-action="toggle-legend" aria-expanded="true" aria-controls="leg-body">Hide</button>
                 </div>` +
-                `<div class="leg-body">` +
-                `<div class="leg-title">RESEARCH (BSL LEVEL)</div>` +
-                [['BSL-4','#c0392b'],['BSL-3','#e67e22'],['BSL-2','#f39c12'],['BSL-1','#27ae60'],['Unknown','#95a5a6']]
-                    .map(([l,c]) => `<div>${dot(c)}${l}</div>`).join('') +
-                `<div class="leg-title">OTHER LAYERS</div>` +
-                `<div>${dot('#8b1a1a')}Defence (A2)</div>` +
-                `<div>${dot('#0a7a6a')}Vaccine (G)</div>` +
-                `<div class="leg-title">SUBMISSION RATE (FORM ${choroForm})</div>` +
-                [['>80%','#08519c'],['60–80%','#2171b5'],['40–60%','#4292c6'],
-                 ['20–40%','#74b4d8'],['1–20%','#b0d0ed']]
-                    .map(([l,c]) => `<div>${sq(c)}${l}</div>`).join('') +
-                `<div class="leg-title">BWC MEMBERSHIP</div>` +
-                `<div><span class="legend-sq" style="background:#5c3370;opacity:0.65"></span>Restricted (CHN/FRA/RUS/IND)</div>` +
-                `<div>${sq('#b8bdd0')}State party — no public CBM</div>` +
-                `<div>${sq('#d4b870')}Signatory (not ratified)</div>` +
-                `<div>${hatch}Non-member</div>` +
+                `<div class="leg-body" id="leg-body">` +
+                `<h3 class="leg-title">Research, circles, by BSL</h3>` +
+                [['BSL-4 (larger, ringed)','BSL-4'],['BSL-3','BSL-3'],['BSL-2','BSL-2'],['BSL-1','BSL-1'],['Unknown (hollow)',null]]
+                    .map(([l, c]) => row(markHtml('A1', c), l)).join('') +
+                `<h3 class="leg-title">Other layers</h3>` +
+                row(markHtml('A2'), 'Defence (A2), squares') +
+                row(markHtml('G'), 'Vaccine (G), diamonds') +
+                `<h3 class="leg-title" id="leg-rate-title">Share substantive, Form ${esc(choroForm)}</h3>` +
+                [['Over 80%', 'sw-choro-5'], ['60–80%', 'sw-choro-4'], ['40–60%', 'sw-choro-3'],
+                 ['20–40%', 'sw-choro-2'], ['1–20%', 'sw-choro-1'], ['None', 'sw-choro-0']]
+                    .map(([l, c]) => row(sw(c), l)).join('') +
+                `<h3 class="leg-title">BWC membership</h3>` +
+                row(sw('sw-restricted'), 'Restricted (CHN, FRA, RUS, IND)') +
+                row(sw('sw-none'), 'State party, no public CBM') +
+                row(sw('sw-none sw-dots'), 'Signatory (not ratified)') +
+                row(sw('sw-hatch'), 'Not a member') +
                 `</div>`;
+            L.DomEvent.disableClickPropagation(div);
+            L.DomEvent.disableScrollPropagation(div);
             return div;
         },
     });
@@ -1182,67 +1193,90 @@ function addLegend() {
 }
 
 /** Toggle legend body visibility and update ARIA state. */
+function setLegendOpen(btn, open) {
+    const body = document.getElementById(btn.getAttribute('aria-controls'));
+    if (body) body.hidden = !open;
+    btn.textContent = open ? 'Hide' : 'Show';
+    btn.setAttribute('aria-expanded', String(open));
+}
+
 function toggleLegend(btn) {
-    const body = btn.closest('.map-legend').querySelector('.leg-body');
-    const hidden = getComputedStyle(body).display === 'none';
-    body.style.display = hidden ? 'block' : 'none';
-    btn.textContent = hidden ? '▼' : '▲';
-    btn.title = hidden ? 'Hide legend' : 'Show legend';
-    btn.setAttribute('aria-expanded', String(hidden));
-    btn.setAttribute('aria-label', hidden ? 'Collapse legend' : 'Expand legend');
+    setLegendOpen(btn, btn.getAttribute('aria-expanded') !== 'true');
 }
 
 // ── Sidebar panel switcher ─────────────────────────────────────────────────
 
-function showPanel(name) {
-    document.getElementById('panel-list').style.display   = name === 'list'   ? 'flex' : 'none';
-    document.getElementById('panel-detail').style.display = name === 'detail' ? 'flex' : 'none';
+function showPanel(name, focus = false) {
+    document.getElementById('panel-list').hidden   = name !== 'list';
+    document.getElementById('panel-detail').hidden = name !== 'detail';
+    if (!focus) return;
+    // Move keyboard focus to where the content now is (the old control has been hidden)
+    if (name === 'detail') {
+        document.getElementById('detail-title').focus();
+    } else {
+        const current = _currentIso3 &&
+            document.querySelector(`.country-item[data-iso3="${CSS.escape(_currentIso3)}"]`);
+        (current || document.getElementById('country-list')).focus();
+    }
 }
 
 // ── Country list ───────────────────────────────────────────────────────────
 
+function _plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+
 function renderCountryList(countries) {
     document.getElementById('country-count').textContent = `${countries.length}`;
+    // Each country is a real button: reachable by Tab, opened with Enter or Space
     const html = countries.map(c => {
         const ts   = _transparencyMap[c.country_iso3];
         const tBadge = ts != null ? transparencyBadge(ts) : '';
         return `
-        <div class="country-item" data-iso3="${c.country_iso3}"
-             data-action="select-country">
-            <div class="country-name">${esc(c.country_name || c.country_iso3)}${tBadge}</div>
-            <div class="country-meta">
-                ${c.submission_count} submission${c.submission_count !== 1 ? 's' : ''}
-                &nbsp;·&nbsp; ${c.facility_count} facilit${c.facility_count !== 1 ? 'ies' : 'y'}
-                ${c.bsl4_count ? `&nbsp;·&nbsp; <span style="color:#c0392b">${c.bsl4_count} BSL-4</span>` : ''}
-            </div>
-        </div>`;
+        <button type="button" class="country-item" data-iso3="${esc(c.country_iso3)}" data-action="select-country">
+            <span class="country-name"><span class="country-name-text">${esc(c.country_name || c.country_iso3)}</span>${tBadge}</span>
+            <span class="country-meta d-block">
+                ${_plural(Number(c.submission_count) || 0, 'submission', 'submissions')}
+                &nbsp;·&nbsp; ${_plural(Number(c.facility_count) || 0, 'facility', 'facilities')}
+                ${c.bsl4_count ? `&nbsp;·&nbsp; ${Number(c.bsl4_count)} BSL-4` : ''}
+            </span>
+        </button>`;
     }).join('');
     document.getElementById('country-list').innerHTML =
         html || '<div class="side-placeholder">No data</div>';
 }
 
-// Returns an HTML badge for a 0–100 transparency score
-const _TRANSP_TIP = 'Transparency index (0\u2013100): weighted composite of regularity (40% \u2014 how consistently this country submits CBMs each year), substantive A1 rate (40% \u2014 share of submissions with detailed facility declarations), and recency (20% \u2014 whether the country submitted in the last 3 years).';
-function transparencyBadge(score) {
-    const cls  = score >= 65 ? 'transp-high' : score >= 35 ? 'transp-medium' : 'transp-low';
-    return `<span class="transp-badge ${cls}" title="Transparency index: ${score}/100">${Math.round(score)}</span><span class="transp-info" title="${_TRANSP_TIP}" style="cursor:help;opacity:0.6;font-size:0.85em">&#9432;</span>`;
+// Returns a badge for a 0–100 transparency score: dark text on a light tint, the score written out
+const _TRANSP_TIP = 'Transparency index (0\u2013100): weighted composite of regularity (40%: how consistently this country submits CBMs each year), substantive A1 rate (40%: share of submissions with detailed facility declarations), and recency (20%: whether the country submitted in the last 3 years).';
+function transparencyBadge(score, long = false) {
+    const s = Math.round(Number(score));
+    const cls = s >= 65 ? 'badge-good' : s >= 35 ? 'badge-mid' : 'badge-warn';
+    // The tint is backed by text: a visible label in the panel and comparison, hidden text in the list
+    const label = long ? 'Transparency ' : '<span class="visually-hidden">Transparency index </span>';
+    return `<span class="badge-tint ${cls}" title="${esc(_TRANSP_TIP)}">${label}${s}<span class="visually-hidden"> out of 100</span></span>`;
 }
 
 // ── Country detail ─────────────────────────────────────────────────────────
 
 /** Load and display detail panel for the selected country. */
-async function selectCountry(iso3) {
+async function selectCountry(iso3, opts = {}) {
     ensureSidebarOpen();
     _currentIso3 = iso3;
-    document.querySelectorAll('.country-item').forEach(el =>
-        el.classList.toggle('active', el.dataset.iso3 === iso3)
-    );
-    showPanel('detail');
-    document.getElementById('detail-title').textContent = iso3;
+    document.querySelectorAll('.country-item').forEach(el => {
+        if (el.dataset.iso3 === iso3) el.setAttribute('aria-current', 'true');
+        else el.removeAttribute('aria-current');
+    });
+    // Clear the previous country's content first, so nothing of it can show under the new name
+    const known = _countriesData.find(c => c.country_iso3 === iso3);
+    document.getElementById('detail-title').textContent = (known && known.country_name) || iso3;
+    document.getElementById('detail-subtitle').innerHTML = '';
+    document.getElementById('compliance-grid').innerHTML = '';
+    document.getElementById('facility-list').innerHTML = '';
+    document.getElementById('detail-content').hidden = true;
+    document.getElementById('detail-tabs').hidden = true;
     const detailLoading = document.getElementById('detail-loading');
-    detailLoading.style.display = 'block';
+    detailLoading.hidden = false;
     _showSkeleton(detailLoading, 5);
-    document.getElementById('detail-content').style.display = 'none';
+    _setDetailStatus(`Loading ${(known && known.country_name) || iso3}`);
+    showPanel('detail', opts.focus !== false);
 
     try {
         const data = await api(`/api/country/${iso3}`);
@@ -1260,9 +1294,16 @@ async function selectCountry(iso3) {
         }
     } catch (e) {
         if (iso3 !== _currentIso3) return;
+        console.error(`Country ${iso3} failed to load:`, e);
         document.getElementById('detail-loading').innerHTML =
-            '<span style="color:#c0392b">Error loading data.</span>';
+            '<span class="msg-error">This country\'s data could not be loaded. Please try again in a minute.</span>';
+        _setDetailStatus('The country data could not be loaded.');
     }
+}
+
+function _setDetailStatus(text) {
+    const el = document.getElementById('detail-status');
+    if (el) el.textContent = text;
 }
 
 let _currentIso3  = null;
@@ -1271,21 +1312,21 @@ let _defenceData  = null; // cached defence API response for current country
 let _defenceSubtab = 'def-programmes'; // active defence sub-tab
 
 function renderCountryDetail(data) {
-    document.getElementById('detail-loading').style.display = 'none';
-    document.getElementById('detail-content').style.display = 'flex';
+    document.getElementById('detail-loading').hidden = true;
+    document.getElementById('detail-content').hidden = false;
+    document.getElementById('detail-tabs').hidden = false;
     document.getElementById('detail-title').textContent = data.country_name;
+    _setDetailStatus(`${data.country_name || ''} loaded`);
 
     // Subtitle: submission count + A1 rate + transparency score + report export link
     const cr  = complianceRates[data.country_iso3 || _currentIso3];
     const ts  = _transparencyMap[data.country_iso3 || _currentIso3];
     const sub = document.getElementById('detail-subtitle');
     if (sub && cr) {
-        const rate  = cr.a1_rate != null ? ` · A1 ${Math.round(cr.a1_rate * 100)}%` : '';
-        const tBadge = ts != null ? ` · <span style="font-size:10px">${transparencyBadge(ts)}</span>` : '';
-        const exportBtn = `<button data-action="export-country-report" data-iso3="${esc(data.country_iso3 || _currentIso3)}"
-            style="background:none;border:none;color:#8090b8;font-size:10px;cursor:pointer;padding:0 0 0 6px"
-            title="Export report card">↗ report</button>`;
-        sub.innerHTML = `${cr.submission_count} sub${cr.submission_count !== 1 ? 's' : ''}${rate}${tBadge}${exportBtn}`;
+        const rate  = cr.a1_rate != null ? `<span>A1 substantive ${Math.round(cr.a1_rate * 100)}%</span>` : '';
+        const tBadge = ts != null ? transparencyBadge(ts, true) : '';
+        const exportBtn = `<button type="button" class="link-btn" data-action="export-country-report" data-iso3="${esc(data.country_iso3 || _currentIso3)}">Report card</button>`;
+        sub.innerHTML = `<span>${_plural(Number(cr.submission_count) || 0, 'submission year', 'submission years')}</span>${rate}${tBadge}${exportBtn}`;
     } else if (sub) { sub.innerHTML = ''; }
 
     renderComplianceGrid(data.compliance);
@@ -1294,9 +1335,8 @@ function renderCountryDetail(data) {
     _tabLoaded = {};
     _defenceData = null;
     _defenceSubtab = 'def-programmes';
-    document.querySelectorAll('.dsubtab').forEach(b =>
-        b.classList.toggle('active', b.dataset.subtab === 'def-programmes')
-    );
+    _selectTabs('#defence-subtab-bar', b => b.dataset.subtab === 'def-programmes');
+    document.getElementById('defence-content').setAttribute('aria-labelledby', 'def-programmes-btn');
     document.getElementById('defence-content').innerHTML    = '<div class="side-placeholder">Loading…</div>';
     document.getElementById('vaccine-content').innerHTML    = '<div class="side-placeholder">Loading…</div>';
     document.getElementById('legislation-content').innerHTML= '<div class="side-placeholder">Loading…</div>';
@@ -1305,17 +1345,22 @@ function renderCountryDetail(data) {
     switchDetailTab('compliance');
 }
 
+/** Mark one tab in a tab list as selected (aria-selected + roving tabindex). */
+function _selectTabs(listSelector, isActive) {
+    const list = typeof listSelector === 'string' ? document.querySelector(listSelector) : listSelector;
+    if (!list) return;
+    list.querySelectorAll('[role="tab"]').forEach(b => {
+        const on = isActive(b);
+        b.setAttribute('aria-selected', String(on));
+        b.tabIndex = on ? 0 : -1;
+    });
+}
+
 /** Switch the active tab in the country detail panel. */
 function switchDetailTab(name) {
-    document.querySelectorAll('.dtab').forEach(b => {
-        const isActive = b.dataset.tab === name;
-        b.classList.toggle('active', isActive);
-        b.setAttribute('aria-selected', isActive);
-    });
-    document.querySelectorAll('.tab-pane').forEach(p => {
-        const active = p.id === `tab-${name}`;
-        // Defence tab uses flex layout for its sub-tab bar
-        p.style.display = active ? (p.id === 'tab-defence' ? 'flex' : 'block') : 'none';
+    _selectTabs('#detail-tabs', b => b.dataset.tab === name);
+    document.querySelectorAll('#detail-content > .tab-pane').forEach(p => {
+        p.hidden = p.id !== `tab-${name}`;
     });
     // Lazy-load tab data
     if (_currentIso3 && !_tabLoaded[name]) {
@@ -1334,7 +1379,7 @@ function renderComplianceGrid(compliance) {
     const FORMS = ['A1', 'A2', 'B', 'C', 'E', 'F', 'G'];
 
     if (!compliance || compliance.length === 0) {
-        el.innerHTML = '<div style="color:#8090b8;font-size:12px">No submission data</div>';
+        el.innerHTML = '<div class="side-note">No submission data</div>';
         return;
     }
 
@@ -1350,18 +1395,20 @@ function renderComplianceGrid(compliance) {
         s === 'nothing_to_declare' ? 'td-ntd' :
         s === 'limited'            ? 'td-ltd' : 'td-abs';
 
+    // A plain table: column headers are forms, row headers are years, and each cell
+    // holds its status as text for screen readers (the pattern shows it visually).
     let html =
-        `<table role="grid" aria-label="Submission grid: form submission status by year">` +
+        `<table><caption class="visually-hidden">Form submission status by year</caption>` +
         `<colgroup><col class="yr-col">${FORMS.map(() => `<col class="frm-col">`).join('')}</colgroup>` +
-        `<thead><tr><th class="yr-col">Year</th>${FORMS.map(f => `<th>${f}</th>`).join('')}</tr></thead>` +
+        `<thead><tr><th scope="col" class="yr-col">Year</th>${FORMS.map(f => `<th scope="col">${f}</th>`).join('')}</tr></thead>` +
         `<tbody>`;
 
     years.forEach(yr => {
-        html += `<tr><td class="yr-col">${yr}</td>`;
+        html += `<tr><th scope="row" class="yr-col num">${esc(yr)}</th>`;
         FORMS.forEach(f => {
             const s = byYear[yr][f];
-            const label = s ? s.replace(/_/g, ' ') : 'absent';
-            html += `<td class="${tdClass(s)}" title="${f}: ${label}" role="gridcell" aria-label="${f} ${yr}: ${label}"></td>`;
+            const label = s ? String(s).replace(/_/g, ' ') : 'absent';
+            html += `<td class="${tdClass(s)}" title="${f} ${esc(yr)}: ${esc(label)}"><span class="visually-hidden">${esc(label)}</span></td>`;
         });
         html += '</tr>';
     });
@@ -1374,35 +1421,39 @@ function renderComplianceGrid(compliance) {
 function renderFacilityList(facilities) {
     const el = document.getElementById('facility-list');
     if (!facilities || facilities.length === 0) {
-        el.innerHTML = '<div style="color:#8090b8;font-size:12px;padding:8px 0">No declared research facilities</div>';
+        el.innerHTML = '<div class="side-note">No declared research facilities</div>';
         return;
     }
     el.innerHTML = facilities.map(f => {
-        const yrs = f.years_declared
-            ? `${f.years_declared.length} year${f.years_declared.length !== 1 ? 's' : ''}`
-            : '';
-        // FEATURE 7: source link in facility list
-        const sourceLink = f.latest_source_url
-            ? `<a href="${esc(f.latest_source_url)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:10px;margin-left:6px">source ↗</a>`
-            : '';
-        // FEATURE 2: agents second meta line (truncated to 60 chars)
+        const yrs = f.years_declared ? _plural(f.years_declared.length, 'year', 'years') : '';
+        // Source link sits beside the button, never inside it
+        const sourceLink = sourceLinkHtml(f.latest_source_url, f.canonical_name);
+        // Agents second meta line (truncated to 60 chars)
         const agentsMeta = f.agents_summary
-            ? `<div class="fac-meta" style="color:#5a6a50">${esc(f.agents_summary.slice(0, 60))}${f.agents_summary.length > 60 ? '…' : ''}</div>`
+            ? `<span class="fac-meta d-block">${esc(f.agents_summary.slice(0, 60))}${f.agents_summary.length > 60 ? '…' : ''}</span>`
             : '';
         return `
-            <div class="fac-item" data-action="show-entity" data-entity-id="${esc(f.canonical_facility_id)}">
-                <div class="fac-name">${esc(f.canonical_name || '[Unnamed facility]')}</div>
-                <div class="fac-meta">
-                    ${f.latest_containment
-                        ? `<span style="color:${bslColor(f.latest_containment)}">${esc(f.latest_containment)}</span> &nbsp;·&nbsp; `
-                        : ''}${yrs}${sourceLink}
-                </div>
-                ${agentsMeta}
+            <div class="fac-item">
+                <button type="button" class="fac-open" data-action="show-entity" data-entity-id="${esc(f.canonical_facility_id)}">
+                    <span class="fac-name d-block">${esc(f.canonical_name || '[Unnamed facility]')}</span>
+                    <span class="fac-meta d-block">${f.latest_containment ? bslTag(f.latest_containment) + ' &nbsp;·&nbsp; ' : ''}${yrs}</span>
+                    ${agentsMeta}
+                </button>${sourceLink}
             </div>`;
     }).join('');
 }
 
+/** "Source" link for a submission PDF; the address must be http(s) or no link is drawn. */
+function sourceLinkHtml(url, name) {
+    const safe = safeUrl(url);
+    if (safe === '#') return '';
+    const label = name ? `<span class="visually-hidden"> for ${esc(name)} (opens in a new tab)</span>` : '<span class="visually-hidden"> (opens in a new tab)</span>';
+    return `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer" class="src-link">Source${label}</a>`;
+}
+
 // ── Tab loaders ────────────────────────────────────────────────────────────
+
+const _LOAD_ERROR = '<div class="side-placeholder"><span class="msg-error">This could not be loaded. Please try again in a minute.</span></div>';
 
 async function loadDefenceTab(iso3) {
     const el = document.getElementById('defence-content');
@@ -1414,20 +1465,19 @@ async function loadDefenceTab(iso3) {
             el.innerHTML = '<div class="side-placeholder">No defence data declared</div>';
             return;
         }
-        renderDefenceProgrammes(data.programmes);
+        if (_defenceSubtab === 'def-programmes') renderDefenceProgrammes(data.programmes);
+        else renderDefenceFacilityList(data.entities);
     } catch (e) {
         if (iso3 !== _currentIso3) return;
-        el.innerHTML = '<div class="side-placeholder" style="color:#c0392b">Error loading data</div>';
+        console.error(`Defence data for ${iso3} failed:`, e);
+        el.innerHTML = _LOAD_ERROR;
     }
 }
 
 function switchDefenceSubtab(name) {
     _defenceSubtab = name;
-    document.querySelectorAll('.dsubtab').forEach(b => {
-        const isActive = b.dataset.subtab === name;
-        b.classList.toggle('active', isActive);
-        b.setAttribute('aria-selected', isActive);
-    });
+    _selectTabs('#defence-subtab-bar', b => b.dataset.subtab === name);
+    document.getElementById('defence-content').setAttribute('aria-labelledby', `${name}-btn`);
     if (!_defenceData) return;
     if (name === 'def-programmes') {
         renderDefenceProgrammes(_defenceData.programmes);
@@ -1444,14 +1494,14 @@ function renderDefenceProgrammes(programmes) {
     }
     const uniqueYears = [...new Set(programmes.map(p => p.year))].sort((a, b) => b - a);
     el.innerHTML =
-        `<div class="side-section-label" style="padding:10px 16px 4px">PROGRAMMES (FORM A2) · ${uniqueYears.length} year${uniqueYears.length !== 1 ? 's' : ''}</div>` +
+        `<h3 class="side-section-label">Programmes (Form A2) · ${_plural(uniqueYears.length, 'year', 'years')}</h3>` +
         programmes.map(p => `
             <div class="def-prog">
                 <div class="def-prog-name">${esc(p.programme_name || 'National Programme')}
-                    <span style="color:#8090b0;font-weight:400;margin-left:6px">${p.year}</span></div>
+                    <span class="def-prog-year num">${esc(p.year)}</span></div>
                 ${p.responsible_org ? `<div class="def-prog-org">${esc(p.responsible_org)}</div>` : ''}
                 ${p.objectives_summary ? `<div class="def-prog-obj">${esc(p.objectives_summary)}</div>` : ''}
-                ${p.total_funding_amount ? `<div class="def-prog-org" style="margin-top:3px">Funding: ${esc(p.total_funding_amount)} ${esc(p.total_funding_currency || '')}</div>` : ''}
+                ${p.total_funding_amount ? `<div class="def-prog-org">Funding: ${esc(p.total_funding_amount)} ${esc(p.total_funding_currency || '')}</div>` : ''}
             </div>`).join('');
 }
 
@@ -1462,46 +1512,56 @@ function renderDefenceFacilityList(entities) {
         return;
     }
     el.innerHTML =
-        `<div class="side-section-label" style="padding:10px 16px 4px">DECLARED FACILITIES · ${entities.length}</div>` +
+        `<h3 class="side-section-label">Declared facilities · ${entities.length}</h3>` +
         entities.map(e => {
             const yrs = e.first_year === e.last_year
-                ? String(e.first_year)
-                : `${e.first_year}–${e.last_year}`;
-            const bsl = e.has_bsl4 ? `<span style="color:${bslColor('BSL-4')}">BSL-4</span>`
-                       : e.has_bsl3 ? `<span style="color:${bslColor('BSL-3')}">BSL-3</span>` : '';
-            return `<div class="fac-item" data-action="show-defence-entity" data-entity-id="${esc(e.canonical_id)}">
-                <div class="fac-name">${esc(e.canonical_name || '[Unnamed facility]')}</div>
-                <div class="fac-meta">${bsl ? bsl + ' &nbsp;·&nbsp; ' : ''}${yrs}</div>
+                ? esc(e.first_year)
+                : `${esc(e.first_year)}–${esc(e.last_year)}`;
+            const bsl = e.has_bsl4 ? bslTag('BSL-4') : e.has_bsl3 ? bslTag('BSL-3') : '';
+            return `<div class="fac-item">
+                <button type="button" class="fac-open" data-action="show-defence-entity" data-entity-id="${esc(e.canonical_id)}">
+                    <span class="fac-name d-block">${esc(e.canonical_name || '[Unnamed facility]')}</span>
+                    <span class="fac-meta d-block">${bsl ? bsl + ' &nbsp;·&nbsp; ' : ''}${yrs}</span>
+                </button>
             </div>`;
         }).join('');
 }
 
+const _MODAL_ERROR = '<div class="msg-error">This facility could not be loaded. Please try again in a minute.</div>';
+
 async function showDefenceEntityModal(entityId) {
     map.closePopup();
     document.getElementById('modal-title').textContent = 'Loading…';
-    document.getElementById('modal-body').innerHTML = '<div class="text-center py-4 text-muted">Loading…</div>';
+    document.getElementById('modal-body').innerHTML = '<div class="msg-empty">Loading…</div>';
     _showModalWithFocus(entityModal);
     try {
-        const data = await api(`/api/entity/defence/${entityId}`);
+        const data = await api(`/api/entity/defence/${encodeURIComponent(entityId)}`);
         renderDefenceEntityModal(data);
     } catch (e) {
-        document.getElementById('modal-body').innerHTML = '<div class="text-danger">Error loading facility data.</div>';
+        console.error(`Defence facility ${entityId} failed:`, e);
+        document.getElementById('modal-title').textContent = 'Facility history';
+        document.getElementById('modal-body').innerHTML = _MODAL_ERROR;
     }
+}
+
+/** Header line of a year record: the year, a source link and any confidence notes. */
+function _yrHead(year, sourceUrl, extras = '') {
+    return `<div class="yr-head"><span class="yr-year">${esc(year)}</span>${sourceLinkHtml(sourceUrl)}${extras}</div>`;
 }
 
 function renderDefenceEntityModal(data) {
     document.getElementById('modal-title').textContent = data.canonical_name || '[Unnamed facility]';
 
     let html = `
-        <div class="text-muted small mb-3">
+        <div class="em-summary">
             <strong>${esc(data.country_name || data.country_iso3)}</strong>
-            &nbsp;·&nbsp; ID: <code>${esc(data.canonical_defence_facility_id)}</code>
-            &nbsp;·&nbsp; <span style="color:#8b4a4a">Defence facility</span>
-            &nbsp;·&nbsp; ${data.first_year}–${data.last_year}
+            <span>ID <code>${esc(data.canonical_defence_facility_id)}</code></span>
+            <span class="bsl-tag">${markHtml('A2')}Defence facility</span>
+            <span class="num">${esc(data.first_year)}–${esc(data.last_year)}</span>
         </div>`;
 
     if (data.all_names && data.all_names.length > 1) {
-        html += `<div class="mb-3"><small class="text-muted"><strong>Also known as:</strong> ${data.all_names.map(esc).join('; ')}</small></div>`;
+        html += `<div class="em-aka"><strong>Also known as:</strong> ${data.all_names.map(esc).join('; ')}</div>`;
     }
 
     const yearGroups = [];
@@ -1528,12 +1588,10 @@ function renderDefenceEntityModal(data) {
             ['Work description', yr.work_description],
             ['Funding source',   yr.funding_source],
         ].filter(([, v]) => v != null && v !== '');
-        const head = showYear ? `
-            <div class="yr-head">${yr.year}
-                ${yr.source_url ? `<a href="${esc(yr.source_url)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:11px;margin-left:8px">source ↗</a>` : ''}
-                ${yr.confidence != null ? `<small class="text-muted fw-normal ms-2">confidence ${Math.round(yr.confidence * 100)}%</small>` : ''}
-                ${yr.geocode_confidence ? `<small class="text-muted fw-normal ms-2">geocode: ${yr.geocode_confidence}</small>` : ''}
-            </div>` : '';
+        const extras =
+            (yr.confidence != null ? `<span>confidence ${Math.round(yr.confidence * 100)}%</span>` : '') +
+            (yr.geocode_confidence ? `<span>location match: ${esc(yr.geocode_confidence)}</span>` : '');
+        const head = showYear ? _yrHead(yr.year, yr.source_url, extras) : '';
         return `${head}<dl class="yr-kv">${kvs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>`;
     }
 
@@ -1541,19 +1599,15 @@ function renderDefenceEntityModal(data) {
         if (rows.length === 1) {
             return `<div class="year-record">${_defenceYrRow(rows[0], true)}</div>`;
         }
-        const srcUrl = rows[0].source_url;
         return `<div class="year-record">
-            <div class="yr-head">${year}
-                ${srcUrl ? `<a href="${esc(srcUrl)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:11px;margin-left:8px">source ↗</a>` : ''}
-                <small class="text-muted fw-normal ms-2">${rows.length} sub-facilities</small>
-            </div>
+            ${_yrHead(year, rows[0].source_url, `<span>${rows.length} sub-facilities</span>`)}
             ${rows.map((r, i) => `
-                <div style="border-left:2px solid #2d3a55;margin:6px 0 6px 8px;padding-left:10px">
-                    <div style="font-size:0.75rem;color:#8090b0;margin-bottom:2px">Facility ${i + 1}</div>
+                <div class="sub-facility">
+                    <div class="sub-facility-label">Facility ${i + 1}</div>
                     ${_defenceYrRow(r, false)}
                 </div>`).join('')}
         </div>`;
-    }).join('') || '<div class="text-muted">No year records found.</div>';
+    }).join('') || '<div class="msg-empty">No year records found.</div>';
 
     document.getElementById('modal-body').innerHTML = html;
 }
@@ -1563,14 +1617,15 @@ function renderDefenceEntityModal(data) {
 async function showVaccineEntityModal(entityId) {
     map.closePopup();
     document.getElementById('modal-title').textContent = 'Loading…';
-    document.getElementById('modal-body').innerHTML = '<div class="text-center py-4 text-muted">Loading…</div>';
+    document.getElementById('modal-body').innerHTML = '<div class="msg-empty">Loading…</div>';
     _showModalWithFocus(entityModal);
     try {
-        const data = await api(`/api/entity/vaccine/${entityId}`);
+        const data = await api(`/api/entity/vaccine/${encodeURIComponent(entityId)}`);
         renderVaccineEntityModal(data);
     } catch (e) {
-        document.getElementById('modal-body').innerHTML =
-            `<div class="text-center py-4 text-danger">Failed to load vaccine facility: ${esc(String(e))}</div>`;
+        console.error(`Vaccine facility ${entityId} failed:`, e);
+        document.getElementById('modal-title').textContent = 'Facility history';
+        document.getElementById('modal-body').innerHTML = _MODAL_ERROR;
     }
 }
 
@@ -1579,10 +1634,11 @@ function renderVaccineEntityModal(data) {
         data.canonical_name || '[Unnamed vaccine facility]';
 
     const yr = data.year_records || [];
-    const header = `<div class="em-header">
-        <div class="em-country">${esc(data.country_name || data.country_iso3)}</div>
-        <div class="em-meta">${yr.length} year record${yr.length !== 1 ? 's' : ''}
-            &nbsp;·&nbsp; ${data.first_year || '?'}–${data.last_year || '?'}</div>
+    const header = `<div class="em-summary">
+        <strong>${esc(data.country_name || data.country_iso3)}</strong>
+        <span class="bsl-tag">${markHtml('G')}Vaccine facility</span>
+        <span>${_plural(yr.length, 'year record', 'year records')}</span>
+        <span class="num">${esc(data.first_year || '?')}–${esc(data.last_year || '?')}</span>
     </div>`;
 
     const recordsHtml = yr.map(rec => {
@@ -1593,17 +1649,15 @@ function renderVaccineEntityModal(data) {
             ['Diseases covered', rec.diseases_covered],
             ['Vaccines',         rec.vaccines_summary],
         ].filter(([, v]) => v);
+        const extras =
+            (safeUrl(rec.source_url) === '#' && rec.document_id ? `<span>${esc(rec.document_id)}</span>` : '') +
+            (rec.confidence != null ? `<span>confidence ${Math.round(rec.confidence * 100)}%</span>` : '');
         return `
             <div class="year-record">
-                <div class="yr-head">${rec.year}
-                    ${rec.source_url
-                        ? `<a href="${esc(rec.source_url)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:11px;margin-left:8px">source ↗</a>`
-                        : `<small class="text-muted fw-normal ms-2">${esc(rec.document_id)}</small>`}
-                    ${rec.confidence != null ? `<small class="text-muted fw-normal ms-2">confidence ${Math.round(rec.confidence * 100)}%</small>` : ''}
-                </div>
+                ${_yrHead(rec.year, rec.source_url, extras)}
                 <dl class="yr-kv">${kvs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>
             </div>`;
-    }).join('') || '<div class="text-muted">No year records found.</div>';
+    }).join('') || '<div class="msg-empty">No year records found.</div>';
 
     document.getElementById('modal-body').innerHTML = header + recordsHtml;
 }
@@ -1617,22 +1671,25 @@ async function loadVaccineTab(iso3) {
             el.innerHTML = '<div class="side-placeholder">No vaccine facilities declared</div>';
             return;
         }
-        el.innerHTML = `<div class="side-section-label" style="padding:10px 16px 4px">VACCINE FACILITIES (FORM G)</div>` +
+        el.innerHTML = `<h3 class="side-section-label">Vaccine facilities (Form G)</h3>` +
             data.entities.map(vf => {
                 const recs = data.records.filter(r => r.canonical_vaccine_facility_id === vf.canonical_id);
                 const years = recs.map(r => r.year).filter(Boolean);
                 const yStr = years.length
                     ? `${Math.min(...years)}–${Math.max(...years)}`
-                    : (vf.first_year ? `${vf.first_year}–${vf.last_year}` : '');
+                    : (vf.first_year ? `${esc(vf.first_year)}–${esc(vf.last_year)}` : '');
                 const diseases = recs.find(r => r.diseases_covered)?.diseases_covered || '';
-                return `<div class="fac-item" data-action="show-vaccine-entity" data-entity-id="${esc(vf.canonical_id)}"
-                    ><div class="fac-name">${esc(vf.canonical_name || '[Unnamed]')}</div>
-                    <div class="fac-meta">${yStr}${diseases ? ' · ' + esc(diseases.slice(0,60)) : ''}</div>
+                return `<div class="fac-item">
+                    <button type="button" class="fac-open" data-action="show-vaccine-entity" data-entity-id="${esc(vf.canonical_id)}">
+                        <span class="fac-name d-block">${esc(vf.canonical_name || '[Unnamed]')}</span>
+                        <span class="fac-meta d-block">${yStr}${diseases ? ' · ' + esc(diseases.slice(0, 60)) : ''}</span>
+                    </button>
                 </div>`;
             }).join('');
     } catch (e) {
         if (iso3 !== _currentIso3) return;
-        el.innerHTML = '<div class="side-placeholder" style="color:#c0392b">Error loading data</div>';
+        console.error(`Vaccine data for ${iso3} failed:`, e);
+        el.innerHTML = _LOAD_ERROR;
     }
 }
 
@@ -1645,30 +1702,32 @@ async function loadLegislationTab(iso3) {
             el.innerHTML = '<div class="side-placeholder">No legislation data declared</div>';
             return;
         }
+        // Yes / No are written as words; colour is not needed to read them
         const yn = v => v === true  ? `<span class="leg-yn-yes">Yes</span>`
                       : v === false ? `<span class="leg-yn-no">No</span>`
-                      : '—';
+                      : `<span class="leg-yn-na"><span aria-hidden="true">—</span><span class="visually-hidden">not stated</span></span>`;
         const cats = [
             ['prohibitions', 'Prohibitions'],
-            ['exports',      'Export ctrl'],
-            ['imports',      'Import ctrl'],
+            ['exports',      'Export controls'],
+            ['imports',      'Import controls'],
             ['biosafety',    'Biosafety'],
         ];
         const flds = ['legislation', 'regulations', 'other_measures'];
-        let html = `<div style="padding:8px 16px 4px;color:#8090b8;font-size:10px;font-weight:700;letter-spacing:0.08em">FORM E — ${data.length} YEAR${data.length !== 1 ? 'S' : ''}</div>`;
+        let html = `<h3 class="side-section-label">Form E · ${_plural(data.length, 'year', 'years')}</h3>`;
         data.forEach(rec => {
             const laws = rec.key_laws && Array.isArray(rec.key_laws) ? rec.key_laws : [];
             html += `<div class="leg-year-block">
-                <div class="leg-year-head">${rec.year}
-                    ${rec.source_url ? `<a href="${esc(rec.source_url)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:10px;margin-left:8px">source ↗</a>` : ''}
-                </div>
+                <div class="leg-year-head"><span class="num">${esc(rec.year)}</span>${sourceLinkHtml(rec.source_url)}</div>
                 <table class="leg-table">
-                    <tr><td></td><td>Legis.</td><td>Regs.</td><td>Other</td><td>Amended</td></tr>
+                    <caption class="visually-hidden">Legislation declared in ${esc(rec.year)}</caption>
+                    <thead><tr><td></td><th scope="col">Legis.</th><th scope="col">Regs.</th><th scope="col">Other</th><th scope="col">Amended</th></tr></thead>
+                    <tbody>
                     ${cats.map(([key, label]) => `
-                    <tr><td>${label}</td>
+                    <tr><th scope="row">${label}</th>
                         ${flds.map(f => `<td>${yn(rec[key + '_' + f])}</td>`).join('')}
                         <td>${yn(rec[key + '_amended'])}</td>
                     </tr>`).join('')}
+                    </tbody>
                 </table>
                 ${laws.length ? `<div class="leg-laws">${esc(laws.join('; ').slice(0, 200))}</div>` : ''}
             </div>`;
@@ -1676,7 +1735,8 @@ async function loadLegislationTab(iso3) {
         el.innerHTML = html;
     } catch (e) {
         if (iso3 !== _currentIso3) return;
-        el.innerHTML = '<div class="side-placeholder" style="color:#c0392b">Error loading data</div>';
+        console.error(`Legislation for ${iso3} failed:`, e);
+        el.innerHTML = _LOAD_ERROR;
     }
 }
 
@@ -1689,25 +1749,24 @@ async function loadHistoryTab(iso3) {
             el.innerHTML = '<div class="side-placeholder">No past programme data declared</div>';
             return;
         }
-        el.innerHTML = `<div style="padding:8px 16px 4px;color:#8090b8;font-size:10px;font-weight:700;letter-spacing:0.08em">FORM F — PAST PROGRAMMES</div>` +
+        el.innerHTML = `<h3 class="side-section-label">Form F · past programmes</h3>` +
             data.map(rec => {
                 const hasBadge = (flag, cls, label) =>
-                    `<span class="hist-badge ${flag ? cls : 'hist-none'}">${label}: ${flag ? 'Yes' : 'No'}</span>`;
+                    `<span class="badge-tint ${flag ? cls : ''}">${label}: ${flag ? 'Yes' : 'No'}</span>`;
                 return `<div class="hist-item">
-                    <div class="hist-year">${rec.year}
-                        ${rec.source_url ? `<a href="${esc(rec.source_url)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:10px;margin-left:8px">source ↗</a>` : ''}
-                    </div>
-                    <div style="margin-bottom:4px">
-                        ${hasBadge(rec.has_offensive_programme, 'hist-offensive', 'Offensive')}
-                        ${hasBadge(rec.has_defensive_programme, 'hist-defensive', 'Defensive')}
+                    <div class="hist-year"><span class="num">${esc(rec.year)}</span>${sourceLinkHtml(rec.source_url)}</div>
+                    <div class="hist-badges">
+                        ${hasBadge(rec.has_offensive_programme, 'badge-warn', 'Offensive')}
+                        ${hasBadge(rec.has_defensive_programme, 'badge-info', 'Defensive')}
                     </div>
                     ${rec.offensive_summary ? `<div class="hist-summary">${esc(rec.offensive_summary.slice(0, 300))}</div>` : ''}
-                    ${rec.defensive_summary ? `<div class="hist-summary" style="margin-top:3px">${esc(rec.defensive_summary.slice(0, 300))}</div>` : ''}
+                    ${rec.defensive_summary ? `<div class="hist-summary">${esc(rec.defensive_summary.slice(0, 300))}</div>` : ''}
                 </div>`;
             }).join('');
     } catch (e) {
         if (iso3 !== _currentIso3) return;
-        el.innerHTML = '<div class="side-placeholder" style="color:#c0392b">Error loading data</div>';
+        console.error(`Past programmes for ${iso3} failed:`, e);
+        el.innerHTML = _LOAD_ERROR;
     }
 }
 
@@ -1717,14 +1776,16 @@ async function loadHistoryTab(iso3) {
 async function showEntityModal(entityId) {
     map.closePopup();
     document.getElementById('modal-title').textContent = 'Loading…';
-    document.getElementById('modal-body').innerHTML = '<div class="text-center py-4 text-muted">Loading…</div>';
+    document.getElementById('modal-body').innerHTML = '<div class="msg-empty">Loading…</div>';
     _showModalWithFocus(entityModal);
 
     try {
-        const data = await api(`/api/entity/${entityId}`);
+        const data = await api(`/api/entity/${encodeURIComponent(entityId)}`);
         renderEntityModal(data);
     } catch (e) {
-        document.getElementById('modal-body').innerHTML = '<div class="text-danger">Error loading facility data.</div>';
+        console.error(`Facility ${entityId} failed:`, e);
+        document.getElementById('modal-title').textContent = 'Facility history';
+        document.getElementById('modal-body').innerHTML = _MODAL_ERROR;
     }
 }
 
@@ -1734,16 +1795,14 @@ function renderEntityModal(data) {
     const yr = data.year_records || [];
 
     const header = `
-        <div class="text-muted small mb-2">
+        <div class="em-summary">
             <strong>${esc(data.country_name || data.country_iso3)}</strong>
-            &nbsp;·&nbsp; ID: <code>${esc(data.canonical_facility_id)}</code>
-            ${data.latest_containment
-                ? `&nbsp;·&nbsp; <span style="color:${bslColor(data.latest_containment)}">${esc(data.latest_containment)}</span>`
-                : ''}
-            &nbsp;·&nbsp; ${yr.length} year${yr.length !== 1 ? 's' : ''} on record
+            <span>ID <code>${esc(data.canonical_facility_id)}</code></span>
+            ${data.latest_containment ? bslTag(data.latest_containment) : ''}
+            <span>${_plural(yr.length, 'year', 'years')} on record</span>
         </div>
         ${data.all_names && data.all_names.length > 1
-            ? `<div class="mb-2"><small class="text-muted"><strong>Also known as:</strong> ${data.all_names.map(esc).join('; ')}</small></div>`
+            ? `<div class="em-aka"><strong>Also known as:</strong> ${data.all_names.map(esc).join('; ')}</div>`
             : ''}`;
 
     // Build year-records panel
@@ -1764,53 +1823,49 @@ function renderEntityModal(data) {
             ['Agents / activities', rec.agents_summary],
         ].filter(([, v]) => v);
         const flagUI = rec.flagged_for_review
-            ? `<span class="flag-badge">🚩 Flagged${rec.flag_note ? ': ' + esc(rec.flag_note) : ''}</span>
-               <button class="flag-btn ms-2" data-action="unflag-facility" data-entity-id="${esc(data.canonical_facility_id)}" data-year="${rec.year}">Unflag</button>`
-            : `<button class="flag-btn" data-action="flag-facility" data-entity-id="${esc(data.canonical_facility_id)}" data-year="${rec.year}">Flag for review</button>`;
+            ? `<span class="badge-tint badge-warn">Flagged for review${rec.flag_note ? ': ' + esc(rec.flag_note) : ''}</span>
+               <button class="btn-secondary btn-small" data-action="unflag-facility" data-entity-id="${esc(data.canonical_facility_id)}" data-year="${esc(rec.year)}">Unflag</button>`
+            : `<button class="btn-secondary btn-small" data-action="flag-facility" data-entity-id="${esc(data.canonical_facility_id)}" data-year="${esc(rec.year)}">Flag for review</button>`;
+        const extras =
+            (safeUrl(rec.source_url) === '#' && rec.document_id ? `<span>${esc(rec.document_id)}</span>` : '') +
+            (rec.confidence != null ? `<span>confidence ${Math.round(rec.confidence * 100)}%</span>` : '') +
+            (rec.geocode_confidence ? `<span>location match: ${esc(rec.geocode_confidence)}</span>` : '') +
+            flagUI;
         return `
             <div class="year-record">
-                <div class="yr-head">${rec.year}
-                    ${rec.source_url
-                        ? `<a href="${esc(rec.source_url)}" target="_blank" rel="noopener noreferrer" class="popup-link" style="font-size:11px;margin-left:8px">source ↗</a>`
-                        : `<small class="text-muted fw-normal ms-2">${esc(rec.document_id)}</small>`}
-                    ${rec.confidence != null ? `<small class="text-muted fw-normal ms-2">confidence ${Math.round(rec.confidence * 100)}%</small>` : ''}
-                    ${rec.geocode_confidence ? `<small class="text-muted fw-normal ms-2">geocode: ${rec.geocode_confidence}</small>` : ''}
-                    ${flagUI}
-                </div>
+                ${_yrHead(rec.year, rec.source_url, extras)}
                 <dl class="yr-kv">${kvs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>
             </div>`;
-    }).join('') || '<div class="text-muted">No year records found.</div>';
+    }).join('') || '<div class="msg-empty">No year records found.</div>';
 
     // Build changes and timeline panels (only show tabs if ≥2 records)
     const changesHtml  = renderFacilityChangesTab(yr);
     const timelineHtml = renderTimelineTab(yr);
     const showChangeTab = yr.length >= 2;
 
-    const tabBar = `<div class="em-tab-bar">
-        <button class="em-tab active" data-tab="records"  data-action="switch-entity-tab">Year records (${yr.length})</button>
-        ${showChangeTab ? `<button class="em-tab" data-tab="changes"  data-action="switch-entity-tab">Changes</button>` : ''}
-        ${showChangeTab ? `<button class="em-tab" data-tab="timeline" data-action="switch-entity-tab">Timeline</button>` : ''}
+    const tab = (key, label, on) =>
+        `<button class="tab" role="tab" id="em-${key}-tab" aria-controls="em-${key}-panel" aria-selected="${on}" tabindex="${on ? 0 : -1}"
+                 data-tab="${key}" data-action="switch-entity-tab">${label}</button>`;
+    const tabBar = `<div class="tabs tabs-dialog em-tab-bar" role="tablist" aria-label="Facility history views">
+        ${tab('records', `Year records (${yr.length})`, true)}
+        ${showChangeTab ? tab('changes', 'Changes', false) : ''}
+        ${showChangeTab ? tab('timeline', 'Timeline', false) : ''}
     </div>`;
 
-    const html = header + tabBar +
-        `<div id="em-records-panel">${recordsHtml}</div>` +
-        (showChangeTab ? `<div id="em-changes-panel"  style="display:none">${changesHtml}</div>`  : '') +
-        (showChangeTab ? `<div id="em-timeline-panel" style="display:none">${timelineHtml}</div>` : '');
+    const panel = (key, body, on) =>
+        `<div id="em-${key}-panel" role="tabpanel" aria-labelledby="em-${key}-tab"${on ? '' : ' hidden'}>${body}</div>`;
+    const html = header + tabBar + panel('records', recordsHtml, true) +
+        (showChangeTab ? panel('changes', changesHtml, false) + panel('timeline', timelineHtml, false) : '');
 
     document.getElementById('modal-body').innerHTML = html;
 }
 
 function switchEntityTab(btn, tab) {
-    btn.closest('.em-tab-bar').querySelectorAll('.em-tab').forEach(b => {
-        const isActive = b.dataset.tab === tab;
-        b.classList.toggle('active', isActive);
-        b.setAttribute('aria-selected', isActive);
-    });
+    _selectTabs(btn.closest('[role="tablist"]'), b => b.dataset.tab === tab);
     const body = document.getElementById('modal-body');
-    const panels = { records: 'em-records-panel', changes: 'em-changes-panel', timeline: 'em-timeline-panel' };
-    Object.entries(panels).forEach(([key, id]) => {
-        const el = body.querySelector(`#${id}`);
-        if (el) el.style.display = key === tab ? '' : 'none';
+    ['records', 'changes', 'timeline'].forEach(key => {
+        const el = body.querySelector(`#em-${key}-panel`);
+        if (el) el.hidden = key !== tab;
     });
     // Attach hover listeners once the timeline SVG is visible
     if (tab === 'timeline') {
@@ -1821,19 +1876,26 @@ function switchEntityTab(btn, tab) {
 
 // ── Search ─────────────────────────────────────────────────────────────────
 
+const _SHORT_QUERY = 'Type at least 3 characters.';
+
 function initSearch() {
     const input = document.getElementById('search-input');
+    const hint  = document.getElementById('search-hint');
 
     // The search box runs an AI query on Enter; Escape leaves the box.
     input.addEventListener('keydown', e => {
         if (e.key === 'Enter') {
             e.preventDefault();
             const q = input.value.trim();
-            if (q.length >= 3) showAIQuery(q);
+            if (q.length >= 3) { hint.textContent = ''; showAIQuery(q); }
+            else hint.textContent = _SHORT_QUERY;
         } else if (e.key === 'Escape') {
+            hint.textContent = '';
             input.blur();
         }
     });
+    input.addEventListener('input', () => { if (input.value.trim().length >= 3) hint.textContent = ''; });
+    input.addEventListener('blur', () => { hint.textContent = ''; });
 }
 
 // ── Copy permalink ─────────────────────────────────────────────────────────
@@ -1846,7 +1908,8 @@ function copyPermalink() {
             const btn = document.getElementById('fp-copy');
             if (!btn) return;
             const orig = btn.textContent;
-            btn.textContent = '✓ Copied!';
+            btn.textContent = 'Link copied';
+            _announceFilters('Link to this view copied.');
             setTimeout(() => { btn.textContent = orig; }, 1800);
         }).catch(() => {
             // Fallback for browsers without clipboard API
@@ -1857,22 +1920,36 @@ function copyPermalink() {
 
 // ── Global submission table ─────────────────────────────────────────────────
 
-function showGlobalTable() {
-    const rows = _countriesData.map(c => {
+function _globalRows() {
+    return _countriesData.map(c => {
         const cr = complianceRates[c.country_iso3] || {};
         return { ...c, a1_rate: cr.a1_rate != null ? +cr.a1_rate : null };
     });
-    renderGlobalTable(rows, _tableSort.col, _tableSort.dir);
+}
+
+function showGlobalTable() {
+    renderGlobalTable(_globalRows(), _tableSort.col, _tableSort.dir);
     _showModalWithFocus(bootstrap.Modal.getOrCreateInstance(document.getElementById('global-table-modal')));
 }
 
+const _GT_COLS = [
+    ['country_name',     'Country'],
+    ['submission_count', 'Submissions'],
+    ['a1_rate',          'A1 rate'],
+    ['facility_count',   'Research fac.'],
+    ['bsl4_count',       'BSL-4'],
+    ['latest_year',      'Latest year'],
+];
+
 function sortGlobalTable(col) {
     const newDir = (_tableSort.col === col && _tableSort.dir === 'desc') ? 'asc' : 'desc';
-    const rows = _countriesData.map(c => {
-        const cr = complianceRates[c.country_iso3] || {};
-        return { ...c, a1_rate: cr.a1_rate != null ? +cr.a1_rate : null };
-    });
-    renderGlobalTable(rows, col, newDir);
+    renderGlobalTable(_globalRows(), col, newDir);
+    // The header was re-drawn: put keyboard focus back on the same header button
+    const btn = document.querySelector(`#gt-tbody .th-sort[data-col="${CSS.escape(col)}"]`);
+    if (btn) btn.focus();
+    const label = (_GT_COLS.find(([k]) => k === col) || [col, col])[1];
+    const status = document.getElementById('gt-status');
+    if (status) status.textContent = `Sorted by ${label}, ${newDir === 'asc' ? 'ascending' : 'descending'}.`;
 }
 
 function renderGlobalTable(rows, sortCol, sortDir) {
@@ -1887,38 +1964,28 @@ function renderGlobalTable(rows, sortCol, sortDir) {
         return sortDir === 'asc' ? av - bv : bv - av;
     });
 
-    const arrow = col => col !== sortCol ? '' : (sortDir === 'asc' ? ' ▲' : ' ▼');
-    const th = (col, label) =>
-        `<th scope="col" class="gt-th-sort${col === sortCol ? ' gt-sorted' : ''}" data-action="sort-global-table" data-col="${col}">${label}${arrow(col)}</th>`;
+    // Sortable headers are buttons; the sort order is announced through aria-sort
+    const arrow = col => col !== sortCol ? '' : (sortDir === 'asc' ? '▲' : '▼');
+    const th = (col, label) => {
+        const sort = col === sortCol ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
+        return `<th scope="col" aria-sort="${sort}"><button type="button" class="th-sort" data-action="sort-global-table" data-col="${col}">${label}<span class="th-sort-arrow" aria-hidden="true">${arrow(col)}</span></button></th>`;
+    };
 
     let html = `<table class="gt-table">
-        <thead><tr>
-            ${th('country_name',   'Country')}
-            ${th('submission_count','Submissions')}
-            ${th('a1_rate',        'A1 rate')}
-            ${th('facility_count', 'Research fac.')}
-            ${th('bsl4_count',     'BSL-4')}
-            ${th('latest_year',    'Latest year')}
-        </tr></thead><tbody>`;
+        <caption class="visually-hidden">Submission overview for every country. Select a column heading to sort.</caption>
+        <thead><tr>${_GT_COLS.map(([k, l]) => th(k, l)).join('')}</tr></thead><tbody>`;
 
     sorted.forEach(c => {
-        // If rate is 0, use dark text and a border to ensure visibility on light backgrounds
-        const rateBadgeStyle = c.a1_rate != null
-            ? `background:${choroColor(c.a1_rate)};${c.a1_rate <= 0.2 ? 'color:#555;' : ''}${c.a1_rate === 0 ? 'border:1px solid #ccc;' : ''}`
-            : '';
         const rate = c.a1_rate != null
-            ? `<span class="gt-rate" style="${rateBadgeStyle}">${Math.round(c.a1_rate * 100)}%</span>`
-            : `<span class="gt-rate gt-rate-none">—</span>`;
-        const bsl4 = c.bsl4_count
-            ? `<strong style="color:#c0392b">${c.bsl4_count}</strong>`
-            : '<span style="color:#aaa">—</span>';
+            ? `<span class="gt-rate"><span class="sw sw-choro-${choroStep(c.a1_rate)}" aria-hidden="true"></span>${Math.round(c.a1_rate * 100)}%</span>`
+            : `<span class="gt-rate"><span aria-hidden="true">—</span><span class="visually-hidden">no data</span></span>`;
         html += `<tr class="gt-row" data-action="select-country-close-modal" data-iso3="${esc(c.country_iso3)}" data-modal-id="global-table-modal">
-            <td>${esc(c.country_name || c.country_iso3)}</td>
-            <td>${c.submission_count || 0}</td>
+            <th scope="row" class="fw-normal"><button type="button" class="link-btn" data-action="select-country-close-modal" data-iso3="${esc(c.country_iso3)}" data-modal-id="global-table-modal">${esc(c.country_name || c.country_iso3)}</button></th>
+            <td class="num">${Number(c.submission_count) || 0}</td>
             <td>${rate}</td>
-            <td>${c.facility_count || 0}</td>
-            <td>${bsl4}</td>
-            <td>${c.latest_year || '—'}</td>
+            <td class="num">${Number(c.facility_count) || 0}</td>
+            <td class="num">${c.bsl4_count ? Number(c.bsl4_count) : '—'}</td>
+            <td class="num">${c.latest_year ? esc(c.latest_year) : '—'}</td>
         </tr>`;
     });
 
@@ -1933,22 +2000,26 @@ let _trendsPathogens   = null;  // null = not yet fetched
 let _trendsChanges     = null;  // null = not yet fetched
 let _trendsCapacity    = null;  // null = not yet fetched
 
+const _TRENDS_TABS = [
+    ['chart',     'Trends',          'trends-chart-panel'],
+    ['pathogens', 'Pathogens',       'trends-pathogen-panel'],
+    ['changes',   'Changes',         'trends-changes-panel'],
+    ['capacity',  'BSL-4 capacity',  'trends-capacity-panel'],
+];
+
 async function showTrends() {
     const modalEl = document.getElementById('trends-modal');
     if (!modalEl) return;
     const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
 
     document.getElementById('trends-body').innerHTML =
-        `<div id="trends-tab-bar">
-            <button class="trends-tab active" data-tab="chart"    data-action="switch-trends-tab">📈 Trends</button>
-            <button class="trends-tab" data-tab="pathogens"        data-action="switch-trends-tab">🦠 Pathogens</button>
-            <button class="trends-tab" data-tab="changes"          data-action="switch-trends-tab">🔄 Changes</button>
-            <button class="trends-tab" data-tab="capacity"         data-action="switch-trends-tab">🏗 BSL-4 Capacity</button>
+        `<div id="trends-tab-bar" class="tabs tabs-dialog" role="tablist" aria-label="Trends views">
+            ${_TRENDS_TABS.map(([key, label, panel], i) =>
+                `<button class="tab" role="tab" id="trends-${key}-tab" aria-controls="${panel}" aria-selected="${i === 0}"
+                         tabindex="${i === 0 ? 0 : -1}" data-tab="${key}" data-action="switch-trends-tab">${label}</button>`).join('')}
          </div>
-         <div id="trends-chart-panel"><div class="text-center py-4 text-muted">Loading…</div></div>
-         <div id="trends-pathogen-panel"  style="display:none"><div class="text-center py-4 text-muted">Loading…</div></div>
-         <div id="trends-changes-panel"   style="display:none"><div class="text-center py-4 text-muted">Loading…</div></div>
-         <div id="trends-capacity-panel"  style="display:none"><div class="text-center py-4 text-muted">Loading…</div></div>`;
+         ${_TRENDS_TABS.map(([key, , panel], i) =>
+            `<div id="${panel}" role="tabpanel" aria-labelledby="trends-${key}-tab"${i === 0 ? '' : ' hidden'}><div class="msg-empty">Loading…</div></div>`).join('')}`;
 
     _trendsChartLoaded = false;
     _trendsPathogens   = null;
@@ -1959,31 +2030,42 @@ async function showTrends() {
 }
 
 function switchTrendsTab(tab) {
-    document.querySelectorAll('.trends-tab').forEach(b => {
-        const isActive = b.dataset.tab === tab;
-        b.classList.toggle('active', isActive);
-        b.setAttribute('aria-selected', isActive);
+    _selectTabs('#trends-tab-bar', b => b.dataset.tab === tab);
+    _TRENDS_TABS.forEach(([key, , panel]) => {
+        const el = document.getElementById(panel);
+        if (el) el.hidden = key !== tab;
     });
-    document.getElementById('trends-chart-panel').style.display    = tab === 'chart'    ? '' : 'none';
-    document.getElementById('trends-pathogen-panel').style.display = tab === 'pathogens'? '' : 'none';
-    document.getElementById('trends-changes-panel').style.display  = tab === 'changes'  ? '' : 'none';
-    document.getElementById('trends-capacity-panel').style.display = tab === 'capacity' ? '' : 'none';
     if (tab === 'pathogens' && !_trendsPathogens) loadPathogens();
     if (tab === 'changes'   && !_trendsChanges)   loadNotableChanges();
     if (tab === 'capacity'  && !_trendsCapacity)  loadBsl4Capacity();
 }
 
+const _PANEL_ERROR = '<div class="msg-error">This could not be loaded. Please try again in a minute.</div>';
+
 async function loadTrendsChart() {
+    const panel = document.getElementById('trends-chart-panel');
     try {
         const d = await api('/api/stats/timeline');
-        const panel = document.getElementById('trends-chart-panel');
-        panel.innerHTML = renderTrendsChart(d);
+        const years = d.years || [];
+        if (!years.length) { panel.innerHTML = '<p class="msg-empty">No data.</p>'; return; }
+        const series = [
+            { label: 'Research facility-years', short: 'Research fac.-years', values: d.a1_facility_years || [],   cls: 'series-c1', dash: '' },
+            { label: 'BSL-4 facility-years',    short: 'BSL-4 fac.-years',    values: d.bsl4_facility_years || [], cls: 'series-c2', dash: 'series-d1' },
+            { label: 'Submitting countries',    short: 'Countries',           values: d.submitting_countries || [], cls: 'series-c3', dash: 'series-d2' },
+        ];
+        panel.innerHTML =
+            `<p class="chart-header">Declarations per year across all public submissions. Shaded bands are years with no public data; lines are not drawn across them.</p>` +
+            renderLineChart('trends', years, series, {
+                title: 'Line chart of declarations per year',
+                gaps: true,
+                fmt: v => Number(v).toLocaleString('en-GB'),
+                yTick: v => Number(v).toLocaleString('en-GB'),
+            });
+        initLineChart('trends');
         _trendsChartLoaded = true;
-        // Set up interactive hover tooltips on the SVG after insertion
-        setupTrendsChartHover(d, panel);
     } catch (e) {
-        document.getElementById('trends-chart-panel').innerHTML =
-            '<div class="text-danger">Failed to load timeline data.</div>';
+        console.error('Timeline failed:', e);
+        panel.innerHTML = _PANEL_ERROR;
     }
 }
 
@@ -1995,134 +2077,267 @@ async function loadPathogens() {
         _trendsPathogens = data;
         renderPathogenChart(data, panel);
     } catch (e) {
-        panel.innerHTML = '<div class="text-danger">Failed to load pathogen data.</div>';
+        console.error('Pathogen frequency failed:', e);
+        panel.innerHTML = _PANEL_ERROR;
     }
 }
 
 function renderPathogenChart(data, container) {
     if (!data || !data.length) {
-        container.innerHTML = '<div class="text-muted text-center py-4">No organism data available.</div>';
+        container.innerHTML = '<div class="msg-empty">No organism data available.</div>';
         return;
     }
     const maxCount = Math.max(...data.map(d => d.count), 1);
     container.innerHTML =
-        `<p class="pathogen-chart-header">Number of unique declared research facilities mentioning each organism. Click any row to filter the map.</p>` +
+        `<p class="chart-header">Number of unique declared research facilities mentioning each organism. Click a row to search for facilities working with it.</p>` +
+        `<div role="list">` +
         data.map(d => {
             const pct = (d.count / maxCount * 100).toFixed(1);
-            return `<div class="pathogen-row" data-action="apply-organism-filter" data-term="${esc(d.term)}">
+            return `<div role="listitem"><button type="button" class="pathogen-row" data-action="apply-organism-filter" data-term="${esc(d.term)}">
                 <span class="pathogen-label">${esc(d.label)}</span>
-                <div class="pathogen-bar-wrap"><div class="pathogen-bar" style="width:${pct}%"></div></div>
-                <span class="pathogen-count">${d.count}</span>
-            </div>`;
-        }).join('');
+                <span class="pathogen-bar-wrap" aria-hidden="true"><span class="pathogen-bar" style="width:${pct}%"></span></span>
+                <span class="pathogen-count">${Number(d.count)}<span class="visually-hidden"> facilities. Search for facilities working with ${esc(d.label)}</span></span>
+            </button></div>`;
+        }).join('') + `</div>`;
 }
 
-/**
- * FEATURE 5: Render a self-contained SVG line chart for the trends modal.
- * No external library — pure SVG with hand-computed coordinates.
- */
-function renderTrendsChart(d) {
-    const W = 580, H = 260;
-    const pad = { top: 20, right: 20, bottom: 40, left: 50 };
+// ── Shared line chart (Trends and BSL-4 capacity) ────────────────────────────
+// Brand chart rules: mono 12px labels, axes 0.5px navy-70, grid 0.5px navy-40,
+// series told apart by colour AND dash pattern AND a direct label at the line end.
+// Each chart has a text summary (role="img"), a "Show as table" switch, and can be
+// read year by year with the arrow keys.
+
+const _charts = {};
+const _SVGNS = 'http://www.w3.org/2000/svg';
+
+function _keySample(s) {
+    return `<svg viewBox="0 0 26 10" aria-hidden="true" focusable="false"><line x1="1" y1="5" x2="25" y2="5" class="series-line ${s.cls} ${s.dash}"/></svg>`;
+}
+
+function renderLineChart(id, years, series, opts) {
+    const W = 660, H = 300;
+    const pad = { top: 16, right: 150, bottom: 36, left: 56 };
     const innerW = W - pad.left - pad.right;
     const innerH = H - pad.top - pad.bottom;
+    const fmt = opts.fmt || (v => String(v));
+    const yTick = opts.yTick || fmt;
 
-    const years = d.years || [];
-    if (!years.length) return '<p class="text-muted">No data.</p>';
-
-    const series = [
-        { key: 'a1_facility_years',   label: 'Research facility-years', color: '#4a8ad4' },
-        { key: 'bsl4_facility_years', label: 'BSL-4 facility-years',    color: '#c0392b' },
-        { key: 'submitting_countries',label: 'Submitting countries',     color: '#27ae60' },
-    ];
-
-    // Compute extents
-    const allVals = series.flatMap(s => d[s.key] || []).filter(v => v != null);
+    const allVals = series.flatMap(s => s.values).filter(v => v != null);
     const maxVal  = Math.max(...allVals, 1);
-    const minYear = Math.min(...years);
-    const maxYear = Math.max(...years);
+    const minYear = years[0], maxYear = years[years.length - 1];
     const yearRange = maxYear - minYear || 1;
+    const x = yr => pad.left + ((yr - minYear) / yearRange) * innerW;
+    const y = v  => pad.top + (1 - v / maxVal) * innerH;
 
-    const xScale = year  => pad.left + ((year - minYear) / yearRange) * innerW;
-    const yScale = value => pad.top  + (1 - value / maxVal) * innerH;
-
-    // Identify gap regions: consecutive year pairs where gap > 1 year.
-    // Rendered as a shaded band so the viewer sees data is absent — not interpolated.
-    let gapRects = '';
-    for (let i = 0; i < years.length - 1; i++) {
-        if (years[i + 1] - years[i] > 1) {
-            const x1 = xScale(years[i]).toFixed(1);
-            const x2 = xScale(years[i + 1]).toFixed(1);
-            const midX = ((+x1 + +x2) / 2).toFixed(1);
-            const midY = (pad.top + innerH / 2).toFixed(1);
-            gapRects +=
-                `<rect x="${x1}" y="${pad.top}" width="${(+x2 - +x1).toFixed(1)}" height="${innerH}" fill="url(#gap-hatch)" opacity="0.35"/>` +
-                `<line x1="${x1}" y1="${pad.top}" x2="${x1}" y2="${pad.top + innerH}" stroke="#bbb" stroke-width="1" stroke-dasharray="3,3"/>` +
-                `<line x1="${x2}" y1="${pad.top}" x2="${x2}" y2="${pad.top + innerH}" stroke="#bbb" stroke-width="1" stroke-dasharray="3,3"/>` +
-                `<text x="${midX}" y="${midY}" text-anchor="middle" font-size="9" fill="#aaa" ` +
-                `transform="rotate(-90,${midX},${midY})">no public data</text>`;
+    // Gaps between years with data: shaded band, dashed edges, a label
+    let gaps = '';
+    if (opts.gaps) {
+        for (let i = 0; i < years.length - 1; i++) {
+            if (years[i + 1] - years[i] > 1) {
+                const x1 = x(years[i]), x2 = x(years[i + 1]);
+                const mx = ((x1 + x2) / 2).toFixed(1), my = (pad.top + innerH / 2).toFixed(1);
+                gaps += `<rect class="chart-gap-fill" x="${x1.toFixed(1)}" y="${pad.top}" width="${(x2 - x1).toFixed(1)}" height="${innerH}"/>` +
+                    `<line class="chart-gap-line" x1="${x1.toFixed(1)}" y1="${pad.top}" x2="${x1.toFixed(1)}" y2="${pad.top + innerH}"/>` +
+                    `<line class="chart-gap-line" x1="${x2.toFixed(1)}" y1="${pad.top}" x2="${x2.toFixed(1)}" y2="${pad.top + innerH}"/>` +
+                    (x2 - x1 > 18 ? `<text x="${mx}" y="${my}" text-anchor="middle" transform="rotate(-90,${mx},${my})">no public data</text>` : '');
+            }
         }
     }
 
-    // Build polylines — broken into separate segments at each gap so no line is
-    // drawn through years with no data (which would imply interpolation).
-    const polylines = series.map(s => {
-        const vals = d[s.key] || [];
-        const segments = [];
-        let current = [];
-        for (let i = 0; i < years.length; i++) {
-            if (vals[i] == null) { if (current.length) { segments.push(current); current = []; } continue; }
-            if (current.length && years[i] - years[i - 1] > 1) { segments.push(current); current = []; }
-            current.push(`${xScale(years[i]).toFixed(1)},${yScale(vals[i]).toFixed(1)}`);
-        }
-        if (current.length) segments.push(current);
-        return segments
-            .map(pts => `<polyline points="${pts.join(' ')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`)
-            .join('');
-    });
-
-    // X-axis tick marks (every 5 years)
-    const xTicks = years.filter(y => y % 5 === 0).map(y =>
-        `<line x1="${xScale(y).toFixed(1)}" y1="${pad.top + innerH}" x2="${xScale(y).toFixed(1)}" y2="${pad.top + innerH + 5}" stroke="#ccc"/>` +
-        `<text x="${xScale(y).toFixed(1)}" y="${pad.top + innerH + 16}" text-anchor="middle" font-size="10" fill="#777">${y}</text>`
-    ).join('');
-
-    // Y-axis ticks (4 ticks)
-    const ySteps = 4;
-    const yTicks = Array.from({length: ySteps + 1}, (_, i) => {
-        const v = Math.round((maxVal / ySteps) * i);
-        const y = yScale(v).toFixed(1);
-        return `<line x1="${pad.left - 4}" y1="${y}" x2="${pad.left}" y2="${y}" stroke="#ccc"/>` +
-               `<text x="${pad.left - 6}" y="${(+y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#777">${v}</text>`;
+    // Lines, broken at gaps so nothing is drawn through years without data
+    const lines = series.map(s => {
+        const segs = [];
+        let cur = [];
+        years.forEach((yr, i) => {
+            const v = s.values[i];
+            if (v == null) { if (cur.length) { segs.push(cur); cur = []; } return; }
+            if (opts.gaps && cur.length && yr - years[i - 1] > 1) { segs.push(cur); cur = []; }
+            cur.push(`${x(yr).toFixed(1)},${y(v).toFixed(1)}`);
+        });
+        if (cur.length) segs.push(cur);
+        return segs.map(pts => `<polyline class="series-line ${s.cls} ${s.dash}" points="${pts.join(' ')}"/>`).join('');
     }).join('');
 
-    // Axes
+    // Direct labels at the right-hand end of each line, nudged apart so they do not overlap
+    const ends = series.map(s => {
+        let i = s.values.length - 1;
+        while (i >= 0 && s.values[i] == null) i--;
+        return { s, yy: i >= 0 ? y(s.values[i]) : pad.top + innerH, xx: i >= 0 ? x(years[i]) : pad.left + innerW };
+    }).sort((a, b) => a.yy - b.yy);
+    // Push labels down to clear each other, then back up from the bottom edge only as far as needed
+    const GAP = 14, bottom = pad.top + innerH + 4;
+    for (let i = 1; i < ends.length; i++) ends[i].yy = Math.max(ends[i].yy, ends[i - 1].yy + GAP);
+    for (let i = ends.length - 1; i >= 0; i--) {
+        const limit = i === ends.length - 1 ? bottom : ends[i + 1].yy - GAP;
+        ends[i].yy = Math.min(ends[i].yy, limit);
+    }
+    ends.forEach(e => { e.yy = Math.max(e.yy, pad.top - 6); });
+    const labels = ends.map(e =>
+        `<text x="${(pad.left + innerW + 8).toFixed(1)}" y="${(e.yy + 4).toFixed(1)}">${esc(e.s.short || e.s.label)}</text>`).join('');
+
+    // Axes, grid and ticks
+    const ySteps = 4;
+    const grid = Array.from({ length: ySteps + 1 }, (_, i) => {
+        const v = (maxVal / ySteps) * i;
+        const yy = y(v).toFixed(1);
+        return (i ? `<line class="chart-grid" x1="${pad.left}" y1="${yy}" x2="${pad.left + innerW}" y2="${yy}"/>` : '') +
+            `<text x="${pad.left - 8}" y="${(+yy + 4).toFixed(1)}" text-anchor="end">${esc(yTick(Math.round(v)))}</text>`;
+    }).join('');
+    const tickYears = years.filter(yr => yr % 5 === 0);
+    const xTicks = tickYears.map(yr =>
+        `<line class="chart-axis" x1="${x(yr).toFixed(1)}" y1="${pad.top + innerH}" x2="${x(yr).toFixed(1)}" y2="${pad.top + innerH + 4}"/>` +
+        `<text x="${x(yr).toFixed(1)}" y="${pad.top + innerH + 18}" text-anchor="middle">${yr}</text>`).join('');
     const axes =
-        `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + innerH + 1}" stroke="#ccc"/>` +
-        `<line x1="${pad.left}" y1="${pad.top + innerH}" x2="${pad.left + innerW}" y2="${pad.top + innerH}" stroke="#ccc"/>`;
+        `<line class="chart-axis" x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + innerH}"/>` +
+        `<line class="chart-axis" x1="${pad.left}" y1="${pad.top + innerH}" x2="${pad.left + innerW}" y2="${pad.top + innerH}"/>` +
+        (opts.yLabel ? `<text x="14" y="${pad.top + innerH / 2}" text-anchor="middle" transform="rotate(-90,14,${pad.top + innerH / 2})">${esc(opts.yLabel)}</text>` : '');
 
-    const svg = `<svg class="trends-chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <pattern id="gap-hatch" x="0" y="0" width="8" height="8" patternUnits="userSpaceOnUse">
-            <line x1="0" y1="8" x2="8" y2="0" stroke="#999" stroke-width="0.8"/>
-            <line x1="-2" y1="2" x2="2" y2="-2" stroke="#999" stroke-width="0.8"/>
-            <line x1="6" y1="10" x2="10" y2="6" stroke="#999" stroke-width="0.8"/>
-          </pattern>
-        </defs>
-        ${axes}${gapRects}${xTicks}${yTicks}${polylines.join('')}
-    </svg>`;
+    // Text alternative: first and last value of each line
+    const firstLast = s => {
+        const idx = s.values.map((v, i) => v == null ? -1 : i).filter(i => i >= 0);
+        if (!idx.length) return `${s.label}: no data`;
+        const a = idx[0], b = idx[idx.length - 1];
+        return `${s.label}: ${fmt(s.values[a])} in ${years[a]}, ${fmt(s.values[b])} in ${years[b]}`;
+    };
+    const summary = `${opts.title}, ${minYear} to ${maxYear}. ${series.map(firstLast).join('; ')}.`;
 
-    // Legend
-    const legend = `<div class="trends-legend">
-        ${series.map(s =>
-            `<div class="trends-legend-item">
-                <span class="trends-legend-line" style="background:${s.color}"></span>
-                <span>${s.label}</span>
-            </div>`
-        ).join('')}
-    </div>`;
+    _charts[id] = { years, series, fmt, x, pad, innerW, innerH, W, minYear, yearRange };
 
-    return svg + legend;
+    const tableRows = years.map((yr, i) =>
+        `<tr><th scope="row" class="num">${yr}</th>${series.map(s => `<td class="num">${s.values[i] == null ? '—' : esc(fmt(s.values[i]))}</td>`).join('')}</tr>`).join('');
+
+    return `<div class="chart-wrap" id="chart-${id}" tabindex="0"
+                 aria-describedby="chart-${id}-help">
+            <svg class="trends-chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(summary)}">
+                ${gaps}${grid}${axes}${xTicks}${lines}${labels}
+                <line class="chart-cursor" id="chart-${id}-cursor" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + innerH}" visibility="hidden"/>
+            </svg>
+            <p id="chart-${id}-help" class="visually-hidden">Use the left and right arrow keys to read the values year by year.</p>
+            <div class="visually-hidden" role="status" id="chart-${id}-live"></div>
+        </div>
+        <div class="chart-key">${series.map(s => `<span class="chart-key-item">${_keySample(s)}${esc(s.label)}</span>`).join('')}</div>
+        <div class="chart-tools">
+            <button type="button" class="btn-secondary btn-small" data-action="toggle-chart-table" aria-expanded="false" aria-controls="chart-${id}-table">Show as table</button>
+        </div>
+        <div class="chart-table-wrap" id="chart-${id}-table" hidden>
+            <table class="chart-table">
+                <caption class="visually-hidden">${esc(opts.title)}</caption>
+                <thead><tr><th scope="col">Year</th>${series.map(s => `<th scope="col">${esc(s.label)}</th>`).join('')}</tr></thead>
+                <tbody>${tableRows}</tbody>
+            </table>
+        </div>`;
+}
+
+function toggleChartTable(btn) {
+    const table = document.getElementById(btn.getAttribute('aria-controls'));
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    if (table) table.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? 'Hide table' : 'Show as table';
+}
+
+/** Shared tooltip for both charts, built with textContent (never parsed as HTML). */
+function _chartTip() {
+    let tip = document.getElementById('trends-tooltip');
+    if (!tip) {
+        tip = document.createElement('div');
+        tip.id = 'trends-tooltip';
+        tip.className = 'trends-tooltip';
+        tip.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(tip);
+    }
+    return tip;
+}
+
+function _fillChartTip(tip, c, idx) {
+    tip.textContent = '';
+    const title = document.createElement('span');
+    title.className = 'tip-title';
+    title.textContent = String(c.years[idx]);
+    tip.appendChild(title);
+    const parts = [];
+    c.series.forEach(s => {
+        const v = s.values[idx];
+        if (v == null || (c.skipZero && !v)) return;
+        const row = document.createElement('span');
+        row.className = 'tip-row';
+        const sample = document.createElementNS(_SVGNS, 'svg');
+        sample.setAttribute('viewBox', '0 0 18 8');
+        const ln = document.createElementNS(_SVGNS, 'line');
+        ln.setAttribute('x1', '1'); ln.setAttribute('y1', '4'); ln.setAttribute('x2', '17'); ln.setAttribute('y2', '4');
+        ln.setAttribute('class', `series-line ${s.cls} ${s.dash}`);
+        sample.appendChild(ln);
+        const name = document.createElement('span');
+        name.textContent = s.label;
+        const val = document.createElement('strong');
+        val.textContent = c.fmt(v);
+        row.append(sample, name, val);
+        tip.appendChild(row);
+        parts.push(`${s.label} ${c.fmt(v)}`);
+    });
+    return `${c.years[idx]}: ${parts.join(', ') || 'no data'}`;
+}
+
+/** Mouse hover and arrow-key reading for a chart drawn by renderLineChart(). */
+function initLineChart(id, extra = {}) {
+    const c = _charts[id];
+    const wrap = document.getElementById(`chart-${id}`);
+    if (!c || !wrap) return;
+    Object.assign(c, extra);
+    const svg = wrap.querySelector('svg');
+    const cursor = document.getElementById(`chart-${id}-cursor`);
+    const live = document.getElementById(`chart-${id}-live`);
+    const tip = _chartTip();
+    let idx = -1;
+
+    const show = (i, clientX, clientY, announce) => {
+        idx = i;
+        const text = _fillChartTip(tip, c, i);
+        const cx = c.x(c.years[i]);
+        cursor.setAttribute('x1', cx.toFixed(1));
+        cursor.setAttribute('x2', cx.toFixed(1));
+        cursor.setAttribute('visibility', 'visible');
+        tip.style.display = 'block';
+        if (clientX == null) {
+            const r = svg.getBoundingClientRect();
+            const scale = r.width / c.W;
+            clientX = r.left + cx * scale;
+            clientY = r.top + c.pad.top * scale + 20;
+        }
+        const left = Math.min(clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+        tip.style.left = Math.max(8, left) + 'px';
+        tip.style.top  = (clientY - 14) + 'px';
+        if (announce && live) live.textContent = text;
+    };
+    const hide = () => {
+        tip.style.display = 'none';
+        cursor.setAttribute('visibility', 'hidden');
+    };
+
+    svg.addEventListener('mousemove', e => {
+        const r = svg.getBoundingClientRect();
+        const relX = (e.clientX - r.left) / (r.width / c.W);
+        if (relX < c.pad.left || relX > c.pad.left + c.innerW) { hide(); return; }
+        const rawYear = c.minYear + ((relX - c.pad.left) / c.innerW) * c.yearRange;
+        let best = -1, dist = Infinity;
+        c.years.forEach((yr, i) => { const d = Math.abs(yr - rawYear); if (d < dist) { dist = d; best = i; } });
+        if (best < 0 || dist > 2) { hide(); return; }
+        show(best, e.clientX, e.clientY, false);
+    });
+    svg.addEventListener('mouseleave', hide);
+    wrap.addEventListener('blur', hide);
+    wrap.addEventListener('keydown', e => {
+        const last = c.years.length - 1;
+        let next = null;
+        if (e.key === 'ArrowRight') next = idx < 0 ? 0 : Math.min(last, idx + 1);
+        else if (e.key === 'ArrowLeft') next = idx < 0 ? last : Math.max(0, idx - 1);
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = last;
+        else if (e.key === 'Escape') { hide(); return; }
+        if (next == null) return;
+        e.preventDefault();
+        show(next, null, null, true);
+    });
 }
 
 // ── Review key auth ─────────────────────────────────────────────────────────
@@ -2170,10 +2385,17 @@ async function authedPost(url, body) {
     });
     if (resp.status === 401) {
         clearWriteKey();
-        throw new Error('Incorrect review key — please try again.');
+        const e = new Error('Incorrect review key');
+        e.badKey = true;
+        throw e;
     }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp;
+}
+
+/** Plain message for a failed review action; details go to the console. */
+function _reviewError(e, fallback) {
+    return e && e.badKey ? 'Incorrect review key. Please try again.' : `${fallback} Please try again in a minute.`;
 }
 
 /**
@@ -2201,7 +2423,7 @@ async function flagFacility(entityId, year) {
         showEntityModal(entityId);
         await refreshReviewBadge();
     } catch (e) {
-        if (e.message !== 'Cancelled') alert('Failed to flag record: ' + e.message);
+        if (e.message !== 'Cancelled') { console.error('Flag failed:', e); alert(_reviewError(e, 'The flag could not be saved.')); }
     }
 }
 
@@ -2216,7 +2438,7 @@ async function unflagFacility(entityId, year) {
         const modal = document.getElementById('review-modal');
         if (modal && modal.classList.contains('show')) loadReviewQueue();
     } catch (e) {
-        if (e.message !== 'Cancelled') alert('Failed to unflag record: ' + e.message);
+        if (e.message !== 'Cancelled') { console.error('Unflag failed:', e); alert(_reviewError(e, 'The flag could not be removed.')); }
     }
 }
 
@@ -2234,10 +2456,10 @@ async function refreshReviewBadge() {
         const badge = document.getElementById('review-badge');
         if (!btn || !badge) return;
         if (!rows || rows.length === 0) {
-            btn.style.display = 'none';
+            btn.hidden = true;
         } else {
             badge.textContent = rows.length;
-            btn.style.display = '';
+            btn.hidden = false;
         }
     } catch (_) { /* non-critical */ }
 }
@@ -2253,41 +2475,37 @@ function showReviewQueue() {
 async function loadReviewQueue() {
     const body = document.getElementById('review-modal-body');
     if (!body) return;
-    body.innerHTML = '<div class="text-center py-4 text-muted">Loading…</div>';
+    body.innerHTML = '<div class="msg-empty">Loading…</div>';
     try {
         // authedGet prompts if no key stored, returns null on cancel/401
         let rows = await authedGet('/api/flagged');
         if (rows === null) {
             // Key was missing or wrong — prompt explicitly this time
             const key = getWriteKey();
-            if (!key) { body.innerHTML = '<div class="text-center py-4 text-muted">Key required to view review queue.</div>'; return; }
+            if (!key) { body.innerHTML = '<div class="msg-empty">A review key is needed to see the review queue.</div>'; return; }
             const resp = await fetch('/api/flagged', { headers: { 'X-Review-Key': key } });
-            if (resp.status === 401) { clearWriteKey(); body.innerHTML = '<div class="text-center py-4 text-danger">Incorrect review key.</div>'; return; }
+            if (resp.status === 401) { clearWriteKey(); body.innerHTML = '<div class="msg-empty"><span class="msg-error">Incorrect review key.</span></div>'; return; }
             rows = await resp.json();
         }
         if (rows.length === 0) {
-            body.innerHTML = '<div class="text-center py-4 text-muted">No facilities are currently flagged for review.</div>';
+            body.innerHTML = '<div class="msg-empty">No facilities are currently flagged for review.</div>';
             return;
         }
         const tableRows = rows.map(r => `
             <tr class="rq-row">
-                <td>
-                    <a class="rq-entity-link" href="#"
-                       data-action="review-show-entity" data-entity-id="${esc(r.canonical_facility_id)}"
-                    >${esc(r.canonical_name)}</a>
-                </td>
+                <th scope="row" class="fw-normal">
+                    <button type="button" class="link-btn" data-action="review-show-entity" data-entity-id="${esc(r.canonical_facility_id)}">${esc(r.canonical_name)}</button>
+                </th>
                 <td>${esc(r.country_iso3)}</td>
-                <td>${r.year}</td>
-                <td class="rq-note">${r.flag_note ? esc(r.flag_note) : '<span class="text-muted">—</span>'}</td>
+                <td class="num">${esc(r.year)}</td>
+                <td class="rq-note">${r.flag_note ? esc(r.flag_note) : '—'}</td>
                 <td>
-                    ${r.source_url
-                        ? `<a href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer" class="rq-src-link">source ↗</a>`
-                        : ''}
+                    ${sourceLinkHtml(r.source_url, r.canonical_name)}
                 </td>
                 <td>
-                    <button class="flag-btn rq-unflag-btn"
-                            data-action="rq-unflag" data-entity-id="${esc(r.canonical_facility_id)}" data-year="${r.year}">
-                        Unflag
+                    <button class="btn-secondary btn-small"
+                            data-action="rq-unflag" data-entity-id="${esc(r.canonical_facility_id)}" data-year="${esc(r.year)}">
+                        Unflag<span class="visually-hidden"> ${esc(r.canonical_name)}, ${esc(r.year)}</span>
                     </button>
                 </td>
             </tr>`).join('');
@@ -2296,18 +2514,19 @@ async function loadReviewQueue() {
             <table class="rq-table">
                 <thead>
                     <tr>
-                        <th>Facility</th>
-                        <th>Country</th>
-                        <th>Year</th>
-                        <th>Note</th>
-                        <th>Source</th>
-                        <th></th>
+                        <th scope="col">Facility</th>
+                        <th scope="col">Country</th>
+                        <th scope="col">Year</th>
+                        <th scope="col">Note</th>
+                        <th scope="col">Source</th>
+                        <th scope="col"><span class="visually-hidden">Action</span></th>
                     </tr>
                 </thead>
                 <tbody>${tableRows}</tbody>
             </table>`;
     } catch (e) {
-        body.innerHTML = `<div class="text-center py-4 text-danger">Failed to load flags: ${esc(e.message)}</div>`;
+        console.error('Review queue failed:', e);
+        body.innerHTML = '<div class="msg-empty"><span class="msg-error">The review queue could not be loaded. Please try again in a minute.</span></div>';
     }
 }
 
@@ -2317,7 +2536,7 @@ async function loadReviewQueue() {
  */
 async function rqUnflag(entityId, year, btn) {
     btn.disabled = true;
-    btn.textContent = '…';
+    btn.textContent = 'Removing…';
     try {
         await authedPost(`/api/entity/${encodeURIComponent(entityId)}/flag/${year}`,
                          { flag: false, note: null });
@@ -2327,13 +2546,13 @@ async function rqUnflag(entityId, year, btn) {
         const tbody = document.querySelector('#review-modal-body tbody');
         if (tbody && tbody.children.length === 0) {
             document.getElementById('review-modal-body').innerHTML =
-                '<div class="text-center py-4 text-muted">No facilities are currently flagged for review.</div>';
+                '<div class="msg-empty">No facilities are currently flagged for review.</div>';
         }
         await refreshReviewBadge();
     } catch (e) {
         btn.disabled = false;
         btn.textContent = 'Unflag';
-        if (e.message !== 'Cancelled') alert('Failed to unflag: ' + e.message);
+        if (e.message !== 'Cancelled') { console.error('Unflag failed:', e); alert(_reviewError(e, 'The flag could not be removed.')); }
     }
 }
 
@@ -2347,23 +2566,25 @@ async function loadNotableChanges() {
         _trendsChanges = data;
         renderChangesPanel(data, panel);
     } catch (e) {
-        panel.innerHTML = '<div class="text-danger">Failed to load changes data.</div>';
+        console.error('Notable changes failed:', e);
+        panel.innerHTML = _PANEL_ERROR;
     }
 }
 
-const _CHG_SEVERITY = { high: { cls: 'chg-high', label: 'High' }, medium: { cls: 'chg-med', label: 'Medium' } };
-const _CHG_ICONS = {
-    bsl4_gained:      '⬆ BSL-4 gained',
-    bsl4_lost:        '⬇ BSL-4 lost',
-    bsl4_area_change: '📐 BSL-4 area',
-    bsl3_area_change: '📐 BSL-3 area',
-    containment_change: '🔒 Containment',
-    personnel_change:   '👥 Personnel',
+const _CHG_SEVERITY = { high: { cls: 'badge-warn', label: 'High' }, medium: { cls: 'badge-mid', label: 'Medium' } };
+// Change types written as words (no emoji, which screen readers read out by name)
+const _CHG_LABELS = {
+    bsl4_gained:        'BSL-4 gained',
+    bsl4_lost:          'BSL-4 lost',
+    bsl4_area_change:   'BSL-4 area',
+    bsl3_area_change:   'BSL-3 area',
+    containment_change: 'Containment',
+    personnel_change:   'Personnel',
 };
 
 function renderChangesPanel(data, container) {
     if (!data || !data.length) {
-        container.innerHTML = '<div class="text-muted text-center py-4">No notable changes found in the dataset.</div>';
+        container.innerHTML = '<div class="msg-empty">No notable changes found in the dataset.</div>';
         return;
     }
 
@@ -2373,30 +2594,33 @@ function renderChangesPanel(data, container) {
 
     const summary = Object.entries(byType)
         .sort((a, b) => b[1] - a[1])
-        .map(([t, n]) => `<span class="chg-summary-item">${_CHG_ICONS[t] || t}: <strong>${n}</strong></span>`)
+        .map(([t, n]) => `<span>${esc(_CHG_LABELS[t] || t)}: <strong>${Number(n)}</strong></span>`)
         .join('');
 
     container.innerHTML =
         `<div class="chg-summary">${summary}</div>` +
-        `<p class="chg-header">Year-on-year changes at facilities with ≥3 years on record. Click a row to open the facility.</p>` +
+        `<p class="chart-header">Year-on-year changes at facilities with at least 3 years on record. Select a row to open the facility.</p>` +
+        `<div role="list">` +
         data.map(c => {
-            const sev = _CHG_SEVERITY[c.severity] || { cls: 'chg-med', label: '' };
-            const icon = _CHG_ICONS[c.type] || '•';
-            const yearRange = `${c.from_year}→${c.to_year}`;
+            const sev = _CHG_SEVERITY[c.severity];
+            const yearRange = `${esc(c.from_year)}–${esc(c.to_year)}`;
             const actionAttrs = c.canonical_facility_id
                 ? `data-action="show-entity" data-entity-id="${esc(c.canonical_facility_id)}"`
                 : `data-action="select-country" data-iso3="${esc(c.country_iso3)}"`;
-            return `<div class="chg-row ${sev.cls}" ${actionAttrs}>
-                <div class="chg-left">
-                    <span class="chg-type-icon">${icon}</span>
-                    <div>
-                        <div class="chg-facility">${esc(c.facility_name || '[Unnamed]')}</div>
-                        <div class="chg-meta">${esc(c.country_name || c.country_iso3)} &nbsp;·&nbsp; ${yearRange} &nbsp;·&nbsp; ${c.years_on_record} yrs on record</div>
-                    </div>
-                </div>
-                <div class="chg-detail">${esc(c.label)}</div>
-            </div>`;
-        }).join('');
+            return `<div role="listitem"><button type="button" class="chg-row" ${actionAttrs}>
+                <span class="chg-left">
+                    <span class="chg-facility">${esc(c.facility_name || '[Unnamed]')}</span>
+                    <span class="chg-meta">${esc(c.country_name || c.country_iso3)} &nbsp;·&nbsp; ${yearRange} &nbsp;·&nbsp; ${Number(c.years_on_record)} years on record</span>
+                </span>
+                <span class="chg-right">
+                    <span class="d-flex gap-1 flex-wrap justify-content-end">
+                        <span class="badge-tint">${esc(_CHG_LABELS[c.type] || c.type)}</span>
+                        ${sev ? `<span class="badge-tint ${sev.cls}">${sev.label}<span class="visually-hidden"> significance</span></span>` : ''}
+                    </span>
+                    <span class="chg-detail">${esc(c.label)}</span>
+                </span>
+            </button></div>`;
+        }).join('') + `</div>`;
 }
 
 // Per-facility change diff (used in entity modal "Changes" tab)
@@ -2458,15 +2682,15 @@ function computeFacilityDiffs(yearRecords) {
 function renderFacilityChangesTab(yearRecords) {
     const diffs = computeFacilityDiffs(yearRecords);
     if (!diffs.length) {
-        return '<div class="text-muted p-3" style="font-size:13px">No notable year-on-year changes detected.</div>';
+        return '<div class="msg-empty">No notable year-on-year changes detected.</div>';
     }
     return diffs.map(d =>
         `<div class="fac-diff-block">
-            <div class="fac-diff-head">${d.from_year} → ${d.to_year}</div>
+            <div class="fac-diff-head">${esc(d.from_year)} to ${esc(d.to_year)}</div>
             ${d.items.map(item => {
-                const arrow = item.dir === 'up'   ? '<span class="diff-arrow up">▲</span>'
-                            : item.dir === 'down' ? '<span class="diff-arrow down">▼</span>'
-                            : '<span class="diff-arrow">↔</span>';
+                const arrow = item.dir === 'up'   ? '<span aria-hidden="true"> ▲ </span><span class="visually-hidden"> increased to </span>'
+                            : item.dir === 'down' ? '<span aria-hidden="true"> ▼ </span><span class="visually-hidden"> decreased to </span>'
+                            : '<span aria-hidden="true"> → </span><span class="visually-hidden"> changed to </span>';
                 const pct = item.pct ? ` <span class="diff-pct">(${item.pct > 0 ? '+' : ''}${item.pct}%)</span>` : '';
                 return `<div class="fac-diff-row">
                     <span class="diff-key">${esc(item.key)}</span>
@@ -2500,45 +2724,54 @@ function showAIQuery(initialQuery = '') {
 
 function _renderFacilityList(facilities) {
     return `<div class="ai-results-header">
-                <span>${facilities.length} matching facilit${facilities.length !== 1 ? 'ies' : 'y'}</span>
+                <span>${_plural(facilities.length, 'matching facility', 'matching facilities')}</span>
                 <div class="ai-results-actions">
-                    <button class="fp-btn" data-action="apply-ai-filter">Show on map</button>
-                    <button class="fp-btn" data-action="export-ai-results">Export CSV</button>
+                    <button class="btn-secondary btn-small" data-action="apply-ai-filter">Show on map</button>
+                    <button class="btn-secondary btn-small" data-action="export-ai-results">Download CSV</button>
                 </div>
              </div>
-             <div class="ai-results-list">` +
+             <ul class="ai-results-list list-unstyled m-0">` +
         facilities.map(f => {
-            const typeLabel = f.layer === 'A2' ? 'Defence' : f.layer === 'G' ? 'Vaccine' : 'Research';
-            const typeColor = f.layer === 'A2' ? '#8b4a4a' : f.layer === 'G' ? '#27ae60' : '#4a7ab5';
-            return `<div class="ai-result-item">
-                <div class="ai-result-name">${esc(f.name || '[Unnamed]')}</div>
+            const layer = f.layer === 'A2' ? 'A2' : f.layer === 'G' ? 'G' : 'A1';
+            const typeLabel = layer === 'A2' ? 'Defence' : layer === 'G' ? 'Vaccine' : 'Research';
+            // Each result opens its facility history: a real button, so Enter and Space work
+            const open = f.id
+                ? `<button type="button" class="link-btn ai-result-name" data-action="nq-facility" data-id="${esc(f.id)}" data-layer="${layer}">${esc(f.name || '[Unnamed]')}</button>`
+                : `<span class="ai-result-name">${esc(f.name || '[Unnamed]')}</span>`;
+            return `<li class="ai-result-item">
+                ${open}
                 <div class="ai-result-meta">
-                    ${esc(f.country_name || f.country_iso3)}
-                    &nbsp;·&nbsp; <span style="color:${typeColor}">${typeLabel}</span>
-                    ${f.latest_containment
-                        ? ` &nbsp;·&nbsp; <span style="color:${bslColor(f.latest_containment)}">${esc(f.latest_containment)}</span>`
-                        : ''}
+                    <span>${esc(f.country_name || f.country_iso3)}</span>
+                    <span class="layer-tag">${markHtml(layer, f.latest_containment)}${typeLabel}</span>
+                    ${f.latest_containment ? `<span>${esc(f.latest_containment)}</span>` : ''}
                 </div>
-             </div>`;
+             </li>`;
         }).join('') +
-        `</div>`;
+        `</ul>`;
 }
+
+// Status cells reuse the submission grid's patterns, and carry the status as text
+const _STATUS_TEXT = { substantive: 'Substantive', nothing_to_declare: 'Nothing to declare', limited: 'Limited', absent: 'Absent' };
+const _STATUS_CLASS = { substantive: 'td-sub', nothing_to_declare: 'td-ntd', limited: 'td-ltd', absent: 'td-abs' };
 
 function _renderSubmissionTable(rows) {
     const years = [...new Set(rows.map(r => r.year))].sort();
     const forms = [...new Set(rows.map(r => r.form))].sort();
-    const _statusTip = s => s === 'nothing_to_declare' ? 'Nothing to declare' : s === 'substantive' ? 'Substantive' : s === 'absent' ? 'Absent' : s;
-    let html = '<table class="nq-data-table nq-dot-grid"><thead><tr><th>Year</th>';
-    for (const f of forms) html += `<th>${esc(f)}</th>`;
+    let html = '<div class="compliance-legend mt-2" aria-hidden="true">' +
+        Object.keys(_STATUS_TEXT).map(k => `<span><span class="leg-swatch ${_STATUS_CLASS[k]}"></span>${_STATUS_TEXT[k]}</span>`).join('') +
+        '</div>';
+    html += '<table class="nq-data-table nq-dot-grid"><thead><tr><th scope="col">Year</th>';
+    for (const f of forms) html += `<th scope="col">${esc(f)}</th>`;
     html += '</tr></thead><tbody>';
     for (const y of years) {
-        html += `<tr><td>${y}</td>`;
+        html += `<tr><th scope="row" class="num fw-normal">${esc(y)}</th>`;
         for (const f of forms) {
             const match = rows.find(r => r.year === y && r.form === f);
             if (match) {
-                html += `<td title="${_statusTip(match.status)}"><span class="nq-status-dot ${match.status}"></span></td>`;
+                const text = _STATUS_TEXT[match.status] || String(match.status || '');
+                html += `<td title="${esc(text)}"><span class="nq-status ${_STATUS_CLASS[match.status] || ''}" aria-hidden="true"></span><span class="visually-hidden">${esc(text)}</span></td>`;
             } else {
-                html += '<td></td>';
+                html += '<td><span class="visually-hidden">no record</span></td>';
             }
         }
         html += '</tr>';
@@ -2551,7 +2784,7 @@ function _renderRankedTable(rows) {
     if (!rows.length) return '';
     const keys = Object.keys(rows[0]).filter(k => k !== 'country_iso3');
     let html = '<table class="nq-data-table"><thead><tr>';
-    for (const k of keys) html += `<th>${esc(k.replace(/_/g, ' '))}</th>`;
+    for (const k of keys) html += `<th scope="col">${esc(k.replace(/_/g, ' '))}</th>`;
     html += '</tr></thead><tbody>';
     for (const r of rows) {
         html += '<tr>';
@@ -2564,14 +2797,14 @@ function _renderRankedTable(rows) {
 
 function _renderLegislationTable(rows) {
     const categories = ['prohibitions', 'exports', 'imports', 'biosafety'];
-    let html = '<table class="nq-data-table"><thead><tr><th>Country</th><th>Year</th>';
-    for (const cat of categories) html += `<th>${cat.charAt(0).toUpperCase() + cat.slice(1)}</th>`;
-    html += '<th>Key laws</th></tr></thead><tbody>';
+    let html = '<table class="nq-data-table"><thead><tr><th scope="col">Country</th><th scope="col">Year</th>';
+    for (const cat of categories) html += `<th scope="col">${cat.charAt(0).toUpperCase() + cat.slice(1)}</th>`;
+    html += '<th scope="col">Key laws</th></tr></thead><tbody>';
     for (const r of rows.slice(0, 50)) {
-        html += `<tr><td>${esc(r.country_name || r.country_iso3)}</td><td>${r.year}</td>`;
+        html += `<tr><td>${esc(r.country_name || r.country_iso3)}</td><td class="num">${esc(r.year)}</td>`;
         for (const cat of categories) {
             const has = r[cat + '_legislation'] || r[cat + '_regulations'] || r[cat + '_other_measures'];
-            html += `<td>${has ? '\u2713' : '\u2014'}</td>`;
+            html += `<td>${has ? 'Yes' : '<span aria-hidden="true">\u2014</span><span class="visually-hidden">No</span>'}</td>`;
         }
         const laws = r.key_laws || [];
         html += `<td>${laws.slice(0, 3).map(esc).join('; ') || '\u2014'}</td></tr>`;
@@ -2581,7 +2814,7 @@ function _renderLegislationTable(rows) {
 }
 
 function _renderDefenceTable(rows) {
-    let html = '<table class="nq-data-table"><thead><tr><th>Country</th><th>Year</th><th>Details</th></tr></thead><tbody>';
+    let html = '<table class="nq-data-table"><thead><tr><th scope="col">Country</th><th scope="col">Year</th><th scope="col">Details</th></tr></thead><tbody>';
     for (const r of rows.slice(0, 50)) {
         const name = esc(r.country_name || r.country_iso3);
         let detail = '';
@@ -2590,16 +2823,16 @@ function _renderDefenceTable(rows) {
             if (r.has_defensive_programme) detail += `${detail ? '; ' : ''}Defensive (${esc(r.defensive_period || '?')})`;
         } else {
             detail = esc(r.programme_name || 'Defence programme');
-            if (r.total_funding_amount) detail += ` \u2014 ${r.total_funding_amount} ${esc(r.total_funding_currency || '')}`;
+            if (r.total_funding_amount) detail += ` \u2014 ${esc(r.total_funding_amount)} ${esc(r.total_funding_currency || '')}`;
         }
-        html += `<tr><td>${name}</td><td>${r.year}</td><td>${detail}</td></tr>`;
+        html += `<tr><td>${name}</td><td class="num">${esc(r.year)}</td><td>${detail}</td></tr>`;
     }
     html += '</tbody></table>';
     return html;
 }
 
 function _renderStatsTable(rows) {
-    let html = '<table class="nq-data-table"><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>';
+    let html = '<table class="nq-data-table"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th></tr></thead><tbody>';
     for (const r of rows) {
         html += `<tr><td>${esc(String(r.metric || ''))}</td><td><strong>${esc(String(r.value ?? ''))}</strong></td></tr>`;
     }
@@ -2609,17 +2842,38 @@ function _renderStatsTable(rows) {
 
 let _aiQuerySeq = 0;
 
+function _setAIStatus(text) {
+    const el = document.getElementById('ai-query-status');
+    if (el) el.textContent = text;
+}
+
+/** Plain message for the public; the technical detail goes to the browser console only. */
+function _aiErrorMessage(status) {
+    if (status === 429) return 'Too many searches in a short time. Please wait a minute and try again.';
+    if (status === 400 || status === 422) return 'That question could not be read. Please rephrase it and try again.';
+    return 'Search is temporarily unavailable. Please try again in a minute.';
+}
+
 async function runAIQuery() {
     const seq = ++_aiQuerySeq;
     const input      = document.getElementById('ai-query-input');
     const resultsEl  = document.getElementById('ai-query-results');
+    const hint       = document.getElementById('ai-query-hint');
     const btn        = document.getElementById('ai-query-submit');
     const q = input?.value?.trim();
-    if (!q || q.length < 3) return;
+    if (!q || q.length < 3) {
+        if (hint) hint.textContent = _SHORT_QUERY;
+        return;
+    }
+    if (hint) hint.textContent = '';
     _aiQuery = q;
 
-    resultsEl.innerHTML = '<div class="text-center py-3 text-muted">Querying AI…</div>';
-    if (btn) btn.disabled = true;
+    resultsEl.innerHTML = '<div class="msg-empty">Searching…</div>';
+    _setAIStatus('Searching…');
+    // aria-disabled, not disabled: disabling the focused button would drop keyboard focus
+    // to the page body, and Escape would then no longer close the dialog.
+    if (btn) btn.setAttribute('aria-disabled', 'true');
+    resultsEl.setAttribute('aria-busy', 'true');
 
     try {
         const resp = await fetch('/api/natural-query', {
@@ -2629,7 +2883,9 @@ async function runAIQuery() {
         });
         if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            throw new Error(err.detail || `${resp.status}`);
+            const e = new Error(err.detail || `HTTP ${resp.status}`);
+            e.status = resp.status;
+            throw e;
         }
         const data = await resp.json();
         if (seq !== _aiQuerySeq) return; // a newer query superseded this one
@@ -2638,29 +2894,27 @@ async function runAIQuery() {
 
         // ── Answer bar ──────────────────────────────────
         let html = '';
-        if (data.answer) {
-            html += `<div class="nq-answer">\ud83e\udd16 ${esc(data.answer)}</div>`;
-        } else if (data.rationale) {
-            html += `<div class="nq-answer">\ud83e\udd16 ${esc(data.rationale)}</div>`;
+        const answer = data.answer || data.rationale;
+        if (answer) {
+            html += `<div class="nq-answer"><span class="nq-answer-label tag">Answer</span>${esc(answer)}</div>`;
         }
 
-        // ── Entity cards ────────────────────────────────
+        // ── Entity cards: buttons, so they can be opened from the keyboard ──
         const entities = data.entities || [];
         if (entities.length > 0) {
-            html += '<div class="nq-entities">';
+            html += '<div class="nq-entities" role="group" aria-label="Open a result">';
             for (const e of entities) {
-                if (e.type === 'compare') {
-                    const names = e.countries.map(c => esc(c.name)).join(' vs ');
+                if (e.type === 'compare' && Array.isArray(e.countries)) {
+                    const names = e.countries.map(c => esc(c.name)).join(' and ');
                     const isos = e.countries.map(c => c.iso3).join(',');
-                    html += `<div class="nq-compare-card" data-action="nq-compare" data-countries="${esc(isos)}">\u2696\ufe0f Compare ${names}</div>`;
+                    html += `<button type="button" class="btn-primary btn-small nq-entity-card" data-action="nq-compare" data-countries="${esc(isos)}">Compare ${names}</button>`;
                 } else if (e.type === 'country') {
-                    html += `<div class="nq-entity-card" data-action="nq-country" data-iso3="${esc(e.iso3)}">${esc(e.name)}</div>`;
+                    html += `<button type="button" class="btn-secondary btn-small nq-entity-card" data-action="nq-country" data-iso3="${esc(e.iso3)}">${esc(e.name)}</button>`;
                 } else if (e.type === 'facility') {
-                    const layerLabel = e.layer === 'A2' ? 'Defence' : e.layer === 'G' ? 'Vaccine' : 'Research';
-                    const layerCls = e.layer === 'A2' ? 'defence' : e.layer === 'G' ? 'vaccine' : 'research';
-                    html += `<div class="nq-entity-card" data-action="nq-facility" data-id="${esc(e.id)}" data-layer="${esc(e.layer)}">
-                        ${esc(e.name)} <span class="nq-entity-badge ${layerCls}">${layerLabel}</span>
-                    </div>`;
+                    const layer = e.layer === 'A2' ? 'A2' : e.layer === 'G' ? 'G' : 'A1';
+                    const layerLabel = layer === 'A2' ? 'Defence' : layer === 'G' ? 'Vaccine' : 'Research';
+                    html += `<button type="button" class="btn-secondary btn-small nq-entity-card" data-action="nq-facility" data-id="${esc(e.id)}" data-layer="${layer}">
+                        ${markHtml(layer)}${esc(e.name)} <span class="visually-hidden">(${layerLabel} facility)</span></button>`;
                 }
             }
             html += '</div>';
@@ -2684,25 +2938,25 @@ async function runAIQuery() {
         } else if (qt === 'aggregate_stats' && Array.isArray(nqData) && nqData.length > 0) {
             html += _renderStatsTable(nqData);
         } else if (qt === 'facility_search' && facilities.length === 0) {
-            html += '<div class="text-muted text-center py-3">No matching facilities found. Try rephrasing your query.</div>';
+            html += '<div class="msg-empty">No matching facilities found. Try rephrasing your question.</div>';
         }
 
         resultsEl.innerHTML = html;
 
-        // Announce result count for screen readers
-        const statusEl = document.getElementById('search-status');
-        if (statusEl) {
-            const count = facilities.length || (entities.length ? entities.length : 0);
-            statusEl.textContent = count ? `${count} result${count > 1 ? 's' : ''} found` : 'No results found';
-        }
+        // Announce the outcome for screen readers
+        const count = facilities.length || entities.length;
+        _setAIStatus(count ? `Search finished: ${_plural(count, 'result', 'results')}.` : (answer ? 'Search finished.' : 'Search finished: no results.'));
     } catch (e) {
         if (seq !== _aiQuerySeq) return;
-        const hint = e.message.includes('503') ? ' — ANTHROPIC_API_KEY not configured on this server' : '';
-        resultsEl.innerHTML = `<div class="text-danger">Search failed: ${esc(e.message)}${hint}</div>`;
-        const statusEl = document.getElementById('search-status');
-        if (statusEl) statusEl.textContent = 'Search failed';
+        console.error('AI search failed:', e);
+        const msg = _aiErrorMessage(e.status);
+        resultsEl.innerHTML = `<div class="msg-error">${esc(msg)}</div>`;
+        _setAIStatus(msg);
     } finally {
-        if (btn && seq === _aiQuerySeq) btn.disabled = false;
+        if (seq === _aiQuerySeq) {
+            if (btn) btn.removeAttribute('aria-disabled');
+            resultsEl.removeAttribute('aria-busy');
+        }
     }
 }
 
@@ -2735,7 +2989,7 @@ function exportAIResults(facilities) {
     const filename = `cbm-ai-${slug}-${today}.csv`;
     const meta = [
         ['# CBM Lens — AI Search Export'],
-        [`# Query: "${(_aiQuery || '').replace(/"/g, '\\"')}"`],
+        [`# Query: "${(_aiQuery || '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`],
         [`# Date: ${today}`],
         [`# Results: ${facilities.length} facilit${facilities.length !== 1 ? 'ies' : 'y'}`],
         ['#'],
@@ -2752,8 +3006,8 @@ function exportAIResults(facilities) {
     });
     const csvRows = [
         ...meta.map(r => r[0]),
-        header.map(v => `"${v}"`).join(','),
-        ...rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')),
+        csvRow(header),
+        ...rows.map(csvRow),
     ];
     const csv = csvRows.join('\n');
     const a = document.createElement('a');
@@ -2766,119 +3020,54 @@ function exportAIResults(facilities) {
 // ── Active filter chips bar (inside filter panel, below actions) ─────────────
 
 // Shows dismissible chips for every non-default filter that is currently active.
+// While the year animation plays, the summary is not announced (it would repeat every second).
 function updateActiveFiltersBar() {
     const el = document.getElementById('map-filter-chips');
     if (!el) return;
 
     const chips = [];
+    const said = [];
+    const chip = (text, action, clearLabel) => {
+        said.push(text);
+        return `<span class="map-chip${action ? '' : ' map-chip-plain'}">${esc(text)}` +
+            (action ? `<button type="button" class="map-chip-clear" data-action="${action}" aria-label="${esc(clearLabel)}" title="${esc(clearLabel)}"><span aria-hidden="true">×</span></button>` : '') +
+            `</span>`;
+    };
 
     if (STATE.aiFilterIds) {
         const n = STATE.aiFilterIds.size;
-        chips.push(`<span class="map-chip">🤖 AI: ${n} facilit${n !== 1 ? 'ies' : 'y'}
-            <button class="map-chip-clear" data-action="clear-ai-filter" title="Clear">×</button></span>`);
+        chips.push(chip(`Search results: ${_plural(n, 'facility', 'facilities')}`, 'clear-ai-filter', 'Clear the search-results filter'));
     }
     if (STATE.showLapsed) {
-        chips.push(`<span class="map-chip">⏳ Lapsed ≥${STATE.lapsedThreshold}y
-            <button class="map-chip-clear" data-action="clear-lapsed-chip" title="Clear">×</button></span>`);
+        chips.push(chip(`Lapsed ${STATE.lapsedThreshold}+ years`, 'clear-lapsed-chip', 'Clear the lapsed filter'));
     }
     if (STATE.year !== null) {
-        chips.push(`<span class="map-chip">📅 Year: ${STATE.year}
-            <button class="map-chip-clear" data-action="clear-year-chip" title="Clear">×</button></span>`);
+        chips.push(chip(`Year ${STATE.year}`, 'clear-year-chip', 'Clear the year filter'));
     }
     const bslAll = Object.values(STATE.bsl).every(Boolean);
     if (!bslAll) {
         const active = Object.keys(STATE.bsl).filter(k => STATE.bsl[k]);
-        chips.push(`<span class="map-chip">🔒 BSL: ${active.join(', ')}</span>`);
+        chips.push(chip(`BSL: ${active.join(', ') || 'none'}`, null));
     }
     if (STATE.hideLow) {
-        chips.push(`<span class="map-chip">📍 High/med geocode only
-            <button class="map-chip-clear" data-action="clear-hide-low-chip" title="Clear">×</button></span>`);
+        chips.push(chip('High and medium location matches only', 'clear-hide-low-chip', 'Clear the location-confidence filter'));
     }
 
     if (chips.length > 0) {
-        chips.push(`<span class="map-chip map-chip--clear-all" data-action="clear-all-filters">✕ Clear all</span>`);
+        chips.push(`<button type="button" class="btn-secondary btn-small" data-action="clear-all-filters">Clear all filters</button>`);
     }
 
-    if (chips.length) {
-        el.innerHTML = chips.join('');
-        el.style.display = 'flex';
-    } else {
-        el.innerHTML = '';
-        el.style.display = 'none';
-    }
+    el.innerHTML = chips.join('');
+    el.hidden = chips.length === 0;
+    if (!_playInterval) _announceFilters(said.length ? `Filters: ${said.join('; ')}.` : '');
 }
 
-// ── Interactive chart tooltip (hover over Trends SVG) ────────────────────────
-
-/**
- * Attaches mousemove/mouseleave handlers to the SVG trend chart.
- * Creates a floating tooltip div showing exact values for the nearest year.
- * @param {Object} d   — data from /api/stats/timeline
- * @param {Element} container — DOM element containing the SVG
- */
-function setupTrendsChartHover(d, container) {
-    const svg = container.querySelector('svg.trends-chart');
-    if (!svg || !d || !d.years || !d.years.length) return;
-
-    // Reuse or create a singleton tooltip div
-    let tip = document.getElementById('trends-tooltip');
-    if (!tip) {
-        tip = document.createElement('div');
-        tip.id = 'trends-tooltip';
-        tip.className = 'trends-tooltip';
-        document.body.appendChild(tip);
-    }
-
-    const CHART_W = 580;
-    const PAD_LEFT = 50, PAD_RIGHT = 20;
-    const innerW = CHART_W - PAD_LEFT - PAD_RIGHT;
-    const minYear = d.years[0], maxYear = d.years[d.years.length - 1];
-    const yearRange = maxYear - minYear || 1;
-
-    const series = [
-        { key: 'a1_facility_years',    label: 'Research facility-years', color: '#4a8ad4' },
-        { key: 'bsl4_facility_years',  label: 'BSL-4 facility-years',    color: '#c0392b' },
-        { key: 'submitting_countries', label: 'Submitting countries',     color: '#27ae60' },
-    ];
-
-    svg.addEventListener('mousemove', e => {
-        const rect  = svg.getBoundingClientRect();
-        const scale = rect.width / CHART_W;  // viewBox to rendered scale
-        const relX  = (e.clientX - rect.left) / scale;
-
-        // Map pixel X back to a year
-        const rawYear = minYear + ((relX - PAD_LEFT) / innerW) * yearRange;
-        const clampedYear = Math.round(rawYear);
-
-        // Find the nearest actual year in the dataset
-        let nearestIdx = -1, nearestDist = Infinity;
-        d.years.forEach((y, i) => {
-            const dist = Math.abs(y - clampedYear);
-            if (dist < nearestDist) { nearestDist = dist; nearestIdx = i; }
-        });
-
-        if (nearestIdx === -1 || nearestDist > 2 || relX < PAD_LEFT || relX > PAD_LEFT + innerW) {
-            tip.style.display = 'none';
-            return;
-        }
-
-        const yr = d.years[nearestIdx];
-        const lines = series
-            .map(s => {
-                const v = (d[s.key] || [])[nearestIdx];
-                if (v == null) return null;
-                return `<span style="color:${s.color}">■</span> ${s.label}: <strong>${v.toLocaleString()}</strong>`;
-            })
-            .filter(Boolean)
-            .join('<br>');
-
-        tip.innerHTML = `<strong>${yr}</strong><br>${lines}`;
-        tip.style.display = 'block';
-        tip.style.left = (e.clientX + 14) + 'px';
-        tip.style.top  = (e.clientY - 14) + 'px';
-    });
-
-    svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+let _lastFilterAnnouncement = '';
+function _announceFilters(text) {
+    const live = document.getElementById('filter-status');
+    if (!live || text === _lastFilterAnnouncement) return;
+    _lastFilterAnnouncement = text;
+    live.textContent = text;
 }
 
 // ── BSL-4 capacity chart ─────────────────────────────────────────────────────
@@ -2891,21 +3080,21 @@ async function loadBsl4Capacity() {
         _trendsCapacity = data;
         renderBsl4CapacityChart(data, panel);
     } catch (e) {
-        panel.innerHTML = '<div class="text-danger">Failed to load BSL-4 capacity data.</div>';
+        console.error('BSL-4 capacity failed:', e);
+        panel.innerHTML = _PANEL_ERROR;
     }
 }
 
 /**
- * Renders a multi-line SVG chart of declared BSL-4 area (m²) per year per country.
- * Top-N countries are shown individually; the rest are aggregated as "Other".
+ * Line chart of declared BSL-4 area (m²) per year per country.
+ * Top-N countries are shown individually; the rest are summed as "Other countries".
  */
 function renderBsl4CapacityChart(rows, container) {
     if (!rows || !rows.length) {
-        container.innerHTML = '<div class="text-muted text-center py-4">No BSL-4 area data in the database.</div>';
+        container.innerHTML = '<div class="msg-empty">No BSL-4 area data in the database.</div>';
         return;
     }
 
-    // Build year × country matrix
     const years = [...new Set(rows.map(r => r.year))].sort((a, b) => a - b);
     const countryTotals = {};
     rows.forEach(r => {
@@ -2914,140 +3103,44 @@ function renderBsl4CapacityChart(rows, container) {
 
     // Show top 8 countries individually; rest summed as "Other"
     const TOP_N = 8;
-    const sorted = Object.entries(countryTotals).sort((a, b) => b[1] - a[1]);
-    const topCountries = sorted.slice(0, TOP_N).map(([iso3]) => iso3);
+    const topCountries = Object.entries(countryTotals).sort((a, b) => b[1] - a[1]).slice(0, TOP_N).map(([iso3]) => iso3);
 
-    // Lookup: year → iso3 → area
     const lookup = {};
     rows.forEach(r => {
         if (!lookup[r.year]) lookup[r.year] = {};
         lookup[r.year][r.country_iso3] = r.total_bsl4_area_m2 || 0;
     });
-
-    // Country name lookup
     const nameMap = {};
     rows.forEach(r => { nameMap[r.country_iso3] = r.country_name || r.country_iso3; });
 
-    // Build series: one per top country + one "Other"
-    const PALETTE = ['#c0392b','#2471a3','#27ae60','#e67e22','#8e44ad','#17a589','#f39c12','#5d6d7e'];
-    const series = topCountries.map((iso3, i) => ({
-        iso3, label: nameMap[iso3] || iso3, color: PALETTE[i % PALETTE.length],
-        values: years.map(y => lookup[y]?.[iso3] || 0),
-    }));
-
-    // "Other" series
-    const otherValues = years.map(y => {
-        let s = 0;
-        Object.keys(lookup[y] || {}).forEach(iso3 => {
-            if (!topCountries.includes(iso3)) s += lookup[y][iso3] || 0;
-        });
-        return s;
+    // Four brand data colours × two dash patterns = eight distinct lines, each also labelled directly
+    const COLS = ['series-c1', 'series-c2', 'series-c3', 'series-c4'];
+    const DASH = ['', 'series-d1'];
+    const series = topCountries.map((iso3, i) => {
+        const name = nameMap[iso3] || iso3;
+        return {
+            label: name, short: name.length > 18 ? iso3 : name,
+            cls: COLS[i % 4], dash: DASH[Math.floor(i / 4) % 2],
+            values: years.map(y => lookup[y]?.[iso3] || 0),
+        };
     });
+    const otherValues = years.map(y => Object.keys(lookup[y] || {})
+        .filter(iso3 => !topCountries.includes(iso3))
+        .reduce((s, iso3) => s + (lookup[y][iso3] || 0), 0));
     if (otherValues.some(v => v > 0)) {
-        series.push({ iso3: 'OTHER', label: 'Other countries', color: '#888', values: otherValues });
+        series.push({ label: 'Other countries', short: 'Other', cls: 'series-c0', dash: 'series-d3', values: otherValues });
     }
 
-    const W = 580, H = 260;
-    const pad = { top: 20, right: 20, bottom: 40, left: 60 };
-    const innerW = W - pad.left - pad.right;
-    const innerH = H - pad.top - pad.bottom;
-
-    const minYear = years[0], maxYear = years[years.length - 1];
-    const yearRange = maxYear - minYear || 1;
-
-    const maxVal = Math.max(...series.flatMap(s => s.values), 1);
-    const xScale = y => pad.left + ((y - minYear) / yearRange) * innerW;
-    const yScale = v => pad.top  + (1 - v / maxVal) * innerH;
-
-    // Build polylines
-    const polylines = series.map(s =>
-        `<polyline points="${years.map((y, i) => `${xScale(y).toFixed(1)},${yScale(s.values[i]).toFixed(1)}`).join(' ')}"
-            fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`
-    ).join('');
-
-    // Axes
-    const axes = `<line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top+innerH+1}" stroke="#333"/>
-        <line x1="${pad.left}" y1="${pad.top+innerH}" x2="${pad.left+innerW}" y2="${pad.top+innerH}" stroke="#333"/>`;
-
-    const xTicks = years.filter(y => y % 5 === 0).map(y =>
-        `<text x="${xScale(y).toFixed(1)}" y="${pad.top+innerH+16}" text-anchor="middle" font-size="10" fill="#8090b0">${y}</text>`
-    ).join('');
-
-    const ySteps = 4;
-    const yTicks = Array.from({length: ySteps + 1}, (_, i) => {
-        const v = Math.round((maxVal / ySteps) * i);
-        const y = yScale(v).toFixed(1);
-        return `<text x="${pad.left-6}" y="${(+y+3).toFixed(1)}" text-anchor="end" font-size="10" fill="#8090b0">${v >= 1000 ? (v/1000).toFixed(0)+'k' : v}</text>
-                <line x1="${pad.left-3}" y1="${y}" x2="${pad.left}" y2="${y}" stroke="#555"/>`;
-    }).join('');
-
-    const svg = `<svg class="trends-chart" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-        ${axes}${xTicks}${yTicks}${polylines}
-        <text x="${pad.left-38}" y="${pad.top+innerH/2}" text-anchor="middle" font-size="9" fill="#8899c8" transform="rotate(-90,${pad.left-38},${pad.top+innerH/2})">m² declared</text>
-    </svg>`;
-
-    const legend = `<div class="capacity-country-legend">
-        ${series.map(s =>
-            `<div class="cap-leg-item"><span class="cap-leg-line" style="background:${s.color}"></span>${esc(s.label)}</div>`
-        ).join('')}
-    </div>`;
-
+    const m2 = v => `${Number(v).toLocaleString('en-GB')} m²`;
     container.innerHTML =
-        `<p class="capacity-chart-header">Total declared BSL-4 laboratory area (m²) per country per year. Only includes submissions reporting a positive BSL-4 area figure.</p>` +
-        svg + legend;
-
-    setupBsl4CapacityChartHover({ years, series, pad, innerW, minYear, maxYear, yearRange }, container);
-}
-
-function setupBsl4CapacityChartHover({ years, series, pad, innerW, minYear, maxYear, yearRange }, container) {
-    const svg = container.querySelector('svg.trends-chart');
-    if (!svg || !years.length) return;
-
-    const W = 580;
-    let tip = document.getElementById('capacity-tooltip');
-    if (!tip) {
-        tip = document.createElement('div');
-        tip.id = 'capacity-tooltip';
-        tip.className = 'trends-tooltip';
-        document.body.appendChild(tip);
-    }
-
-    svg.addEventListener('mousemove', e => {
-        const rect  = svg.getBoundingClientRect();
-        const scale = rect.width / W;
-        const relX  = (e.clientX - rect.left) / scale;
-
-        const rawYear = minYear + ((relX - pad.left) / innerW) * yearRange;
-        let nearestIdx = -1, nearestDist = Infinity;
-        years.forEach((y, i) => {
-            const dist = Math.abs(y - Math.round(rawYear));
-            if (dist < nearestDist) { nearestDist = dist; nearestIdx = i; }
+        `<p class="chart-header">Total declared BSL-4 laboratory area (m²) per country per year. Only includes submissions reporting a positive BSL-4 area figure.</p>` +
+        renderLineChart('capacity', years, series, {
+            title: 'Line chart of declared BSL-4 laboratory area in square metres, by country',
+            yLabel: 'm² declared',
+            fmt: m2,
+            yTick: v => v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : String(v),
         });
-
-        if (nearestIdx === -1 || nearestDist > 2 || relX < pad.left || relX > pad.left + innerW) {
-            tip.style.display = 'none';
-            return;
-        }
-
-        const yr = years[nearestIdx];
-        const lines = series
-            .map(s => {
-                const v = s.values[nearestIdx];
-                if (!v) return null;
-                const label = v >= 1000 ? `${(v / 1000).toFixed(1)}k m²` : `${v} m²`;
-                return `<span style="color:${s.color}">■</span> ${esc(s.label)}: <strong>${label}</strong>`;
-            })
-            .filter(Boolean)
-            .join('<br>');
-
-        if (!lines) { tip.style.display = 'none'; return; }
-        tip.innerHTML = `<strong>${yr}</strong><br>${lines}`;
-        tip.style.display = 'block';
-        tip.style.left = (e.clientX + 14) + 'px';
-        tip.style.top  = (e.clientY - 14) + 'px';
-    });
-
-    svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    initLineChart('capacity', { skipZero: true });
 }
 
 // ── Country comparison ────────────────────────────────────────────────────────
@@ -3063,7 +3156,7 @@ function showCompare() {
     const selB = document.getElementById('cmp-country-b');
     if (selA && _countriesData.length && selA.options.length <= 1) {
         _countriesData.forEach(c => {
-            const opt = `<option value="${c.country_iso3}">${esc(c.country_name || c.country_iso3)}</option>`;
+            const opt = `<option value="${esc(c.country_iso3)}">${esc(c.country_name || c.country_iso3)}</option>`;
             selA.insertAdjacentHTML('beforeend', opt);
             selB.insertAdjacentHTML('beforeend', opt);
         });
@@ -3080,7 +3173,7 @@ async function onCompareSelect() {
     const iso3b = document.getElementById('cmp-country-b')?.value;
     if (!iso3a || !iso3b) return;
     const body = document.getElementById('cmp-body');
-    body.innerHTML = '<div class="text-center text-muted py-4">Loading…</div>';
+    body.innerHTML = '<div class="msg-empty">Loading…</div>';
     try {
         const [dataA, dataB, defA, defB, vacA, vacB] = await Promise.all([
             api(`/api/country/${iso3a}`),
@@ -3096,7 +3189,8 @@ async function onCompareSelect() {
         dataB._vacCount = vacB.entities.length;
         body.innerHTML = renderComparison(dataA, dataB);
     } catch (e) {
-        body.innerHTML = `<div class="text-danger">Failed to load: ${esc(e.message)}</div>`;
+        console.error('Comparison failed:', e);
+        body.innerHTML = '<div class="msg-error">The comparison could not be loaded. Please try again in a minute.</div>';
     }
 }
 
@@ -3131,14 +3225,23 @@ function renderComparison(a, b) {
 
     const miniGrid = (byYear, countryName) => {
         const sortedYears = Object.keys(byYear).map(Number).sort((a, b) => a - b);
-        return `<div class="cmp-compliance-mini">${sortedYears.map(yr => {
+        // Same patterns as the submission grid; each square carries its meaning as text
+        return `<div class="cmp-compliance-mini" role="list" aria-label="Form A1 by year">${sortedYears.map(yr => {
             const a1 = byYear[yr]['A1'];
-            const cls = a1 === 'substantive' ? 'td-sub' : a1 === 'nothing_to_declare' ? 'td-ntd' : 'td-abs';
+            const cls = a1 === 'substantive' ? 'td-sub' : a1 === 'nothing_to_declare' ? 'td-ntd'
+                      : a1 === 'limited' ? 'td-ltd' : 'td-abs';
             const tip = a1 === 'substantive' ? `${countryName} submitted Form A1 in ${yr}`
                       : a1 === 'nothing_to_declare' ? `${countryName} declared nothing for Form A1 in ${yr}`
+                      : a1 === 'limited' ? `${countryName} submitted a limited Form A1 in ${yr}`
                       : `${countryName} did not submit Form A1 in ${yr}`;
-            return `<span class="cmp-yr-dot ${cls}" title="${tip}"></span>`;
-        }).join('')}</div>`;
+            return `<span class="cmp-yr-dot ${cls}" role="listitem" title="${esc(tip)}"><span class="visually-hidden">${esc(tip)}</span></span>`;
+        }).join('')}</div>
+        <div class="compliance-legend mt-2" aria-hidden="true">
+            <span><span class="leg-swatch td-sub"></span>Substantive</span>
+            <span><span class="leg-swatch td-ltd"></span>Limited</span>
+            <span><span class="leg-swatch td-ntd"></span>Nothing to declare</span>
+            <span><span class="leg-swatch td-abs"></span>Not submitted</span>
+        </div>`;
     };
 
     const tsA = _transparencyMap[a.country_iso3];
@@ -3147,34 +3250,35 @@ function renderComparison(a, b) {
     const subB = (b.compliance.map(r => r.year)).filter((v,i,arr)=>arr.indexOf(v)===i).length;
 
     const col = (d, ts, subCount) => `
-        <div>
-            <div class="cmp-col-head">${esc(d.country_name)}
-                ${ts != null ? `<span style="font-size:12px;font-weight:400;margin-left:6px;color:#8090b0">${transparencyBadge(ts)}</span>` : ''}
-            </div>
+        <section class="cmp-col">
+            <h3 class="cmp-col-head">${esc(d.country_name)}
+                ${ts != null ? transparencyBadge(ts, true) : ''}
+            </h3>
 
-            <div class="cmp-section-label">SUBMISSIONS</div>
-            <div class="cmp-stat-row"><span class="cmp-stat-key">Years with submissions <span title="Distinct years in which this country filed at least one CBM form (any of A1, A2, B, C, E, F, G). Most countries' earliest public records on the UN portal date from 2011; some have earlier records back to 1988." style="cursor:help;opacity:0.6">&#9432;</span></span><span class="cmp-stat-val">${subCount}</span></div>
+            <h4 class="cmp-section-label">Submissions</h4>
+            <div class="cmp-stat-row"><span class="cmp-stat-key" title="Distinct years in which this country filed at least one CBM form (any of A1, A2, B, C, E, F, G). Most countries' earliest public records on the UN portal date from 2011; some have earlier records back to 1988.">Years with submissions</span><span class="cmp-stat-val">${subCount}</span></div>
             ${miniGrid(years(d), d.country_name)}
 
-            <div class="cmp-section-label">DECLARED FACILITIES</div>
-            <div class="cmp-stat-row"><span class="cmp-stat-key">Research (A1)</span>
-                <span class="cmp-stat-val ${d.facilities.length > 0 ? 'highlight' : ''}">${d.facilities.length}</span></div>
-            <div class="cmp-stat-row"><span class="cmp-stat-key">Defence (A2)</span>
+            <h4 class="cmp-section-label">Declared facilities</h4>
+            <div class="cmp-stat-row"><span class="cmp-stat-key">${markHtml('A1', 'BSL-3')}Research (A1)</span>
+                <span class="cmp-stat-val">${d.facilities.length}</span></div>
+            <div class="cmp-stat-row"><span class="cmp-stat-key">${markHtml('A2')}Defence (A2)</span>
                 <span class="cmp-stat-val">${d._defCount || '—'}</span></div>
-            <div class="cmp-stat-row"><span class="cmp-stat-key">Vaccine (G)</span>
+            <div class="cmp-stat-row"><span class="cmp-stat-key">${markHtml('G')}Vaccine (G)</span>
                 <span class="cmp-stat-val">${d._vacCount || '—'}</span></div>
-            <div class="cmp-stat-row"><span class="cmp-stat-key">BSL-4</span>
-                <span class="cmp-stat-val" style="color:#c0392b">${bsl4Count(d) || '—'}</span></div>
-            <div class="cmp-stat-row"><span class="cmp-stat-key">BSL-3</span>
-                <span class="cmp-stat-val" style="color:#e67e22">${bsl3Count(d) || '—'}</span></div>
+            <div class="cmp-stat-row"><span class="cmp-stat-key">${markHtml('A1', 'BSL-4')}BSL-4</span>
+                <span class="cmp-stat-val">${bsl4Count(d) || '—'}</span></div>
+            <div class="cmp-stat-row"><span class="cmp-stat-key">${markHtml('A1', 'BSL-3')}BSL-3</span>
+                <span class="cmp-stat-val">${bsl3Count(d) || '—'}</span></div>
 
-            ${organisms(d) ? `<div class="cmp-section-label">DECLARED ORGANISMS (SAMPLE)</div>
+            ${organisms(d) ? `<h4 class="cmp-section-label">Declared organisms (sample)</h4>
                 <div class="cmp-organisms">${esc(organisms(d))}</div>` : ''}
-        </div>`;
+        </section>`;
 
     return `<div class="cmp-grid">${col(a, tsA, subA)}${col(b, tsB, subB)}</div>
-        <div style="text-align:right;margin-top:12px">
-            <button class="cmp-export-btn" data-action="export-comparison" data-iso3-a="${esc(a.country_iso3)}" data-iso3-b="${esc(b.country_iso3)}">⬇ Export comparison CSV</button>
+        <p class="note mt-3">Years with submissions: distinct years in which the country filed at least one CBM form. Most countries' earliest public records on the UN portal date from 2011.</p>
+        <div class="cmp-actions">
+            <button class="btn-secondary btn-small" data-action="export-comparison" data-iso3-a="${esc(a.country_iso3)}" data-iso3-b="${esc(b.country_iso3)}">Download comparison CSV</button>
         </div>`;
 }
 
@@ -3191,7 +3295,7 @@ function exportComparison(iso3a, iso3b) {
         ['BSL-4 facilities', dataA.bsl4_count || 0, dataB.bsl4_count || 0],
         ['Transparency score', _transparencyMap[iso3a] ?? '', _transparencyMap[iso3b] ?? ''],
     ];
-    const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g,'""')}"`).join(',')).join('\n');
+    const csv = rows.map(csvRow).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv'}));
     a.download = `cbm-compare-${iso3a}-${iso3b}.csv`;
@@ -3208,8 +3312,8 @@ function exportComparison(iso3a, iso3b) {
 async function exportCountryReport(iso3) {
     if (!iso3) iso3 = _currentIso3;
     if (!iso3) return;
-    const data = await api(`/api/country/${iso3}`).catch(() => null);
-    if (!data) return;
+    const data = await api(`/api/country/${iso3}`).catch(e => { console.error('Report card failed:', e); return null; });
+    if (!data) { alert('The report card could not be made. Please try again in a minute.'); return; }
 
     const ts = _transparencyMap[iso3];
     const cr = complianceRates[iso3] || {};
@@ -3218,22 +3322,26 @@ async function exportCountryReport(iso3) {
     const a1sub = data.compliance.filter(r => r.form === 'A1' && r.status === 'substantive').length;
 
     const html = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><title>CBM Report: ${esc(data.country_name)}</title>
+<html lang="en-GB">
+<head><meta charset="UTF-8"><title>CBM report card: ${esc(data.country_name)}</title>
 <style>
-  body { font-family: Arial, sans-serif; max-width: 800px; margin: 40px auto; color: #222; font-size: 13px; }
-  h1 { font-size: 22px; border-bottom: 2px solid #ccc; padding-bottom: 8px; }
-  h2 { font-size: 14px; font-weight: 700; color: #444; margin-top: 20px; letter-spacing: 0.05em; }
+  /* CLTR brand: cream page, navy text, Newsreader headings, Plus Jakarta Sans text, IBM Plex Mono tags */
+  body { font-family: "TT Hoves Pro", "Plus Jakarta Sans", Arial, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px;
+         background: #fcf9f2; color: #061927; font-size: 14px; line-height: 1.5; }
+  h1 { font-family: "Publico Headline", "Newsreader", Georgia, serif; font-weight: 300; font-size: 32px; margin: 4px 0 12px; }
+  h2 { font-family: "TT Hoves Pro Mono", "IBM Plex Mono", ui-monospace, monospace; font-weight: 500; font-size: 12px;
+       text-transform: uppercase; color: #515e68; margin-top: 24px; }
+  .org { font-family: "TT Hoves Pro Mono", "IBM Plex Mono", ui-monospace, monospace; font-weight: 500; font-size: 12px; text-transform: uppercase; color: #515e68; }
   table { border-collapse: collapse; width: 100%; margin-top: 8px; }
-  th, td { border: 1px solid #ddd; padding: 5px 10px; text-align: left; font-size: 12px; }
-  th { background: #f0f2f8; font-weight: 700; color: #555; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 11px; font-weight: 700; }
-  .bsl4 { background: #fdecea; color: #c0392b; }
-  .bsl3 { background: #fff4e5; color: #e67e22; }
-  .footer { margin-top: 30px; color: #888; font-size: 11px; border-top: 1px solid #eee; padding-top: 8px; }
+  th, td { border-bottom: 1px solid #d8d6cd; padding: 6px 10px; text-align: left; font-size: 13px; }
+  th { background: #ede9dd; font-family: "TT Hoves Pro Mono", "IBM Plex Mono", ui-monospace, monospace; font-weight: 500; font-size: 12px; text-transform: uppercase; color: #061927; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 3px; font-size: 12px; background: #ede9dd; color: #061927; }
+  .bsl4 { background: #fff0f8; }
+  .footer { margin-top: 30px; color: #515e68; font-size: 12px; border-top: 1px solid #d8d6cd; padding-top: 8px; }
 </style></head>
 <body>
-<h1>CBM Report Card: ${esc(data.country_name)}</h1>
+<p class="org">Centre for Long-Term Resilience · CBM Lens</p>
+<h1>CBM report card: ${esc(data.country_name)}</h1>
 <p><strong>ISO3:</strong> ${esc(iso3)} &nbsp; <strong>Submissions:</strong> ${subYears.length}
 (${subYears[subYears.length-1] || '?'}–${subYears[0] || '?'})
 &nbsp; <strong>A1 substantive rate:</strong> ${cr.a1_rate != null ? Math.round(cr.a1_rate*100)+'%' : 'N/A'}
@@ -3257,7 +3365,7 @@ ${data.facilities.map(f => `<tr>
 ${bsl4facs.length ? `<h2>BSL-4 FACILITIES</h2>
 <ul>${bsl4facs.map(f => `<li><strong>${esc(f.canonical_name) || '[Unnamed]'}</strong></li>`).join('')}</ul>` : ''}
 
-<div class="footer">Generated from CBM Lens &middot; bwc-cbm.un.org &middot; Data as of ${new Date().toISOString().slice(0, 10)}</div>
+<div class="footer">Generated from CBM Lens, a project of the Centre for Long-Term Resilience &middot; source documents: bwc-cbm.un.org &middot; Data as of ${new Date().toISOString().slice(0, 10)}</div>
 </body></html>`;
 
     const blob = new Blob([html], {type: 'text/html'});
@@ -3281,7 +3389,7 @@ ${bsl4facs.length ? `<h2>BSL-4 FACILITIES</h2>
  */
 function renderTimelineTab(yearRecords) {
     if (!yearRecords || yearRecords.length < 2) {
-        return '<div class="text-muted p-3" style="font-size:13px">Not enough data for a timeline (need ≥ 2 years).</div>';
+        return '<div class="msg-empty">Not enough data for a timeline (need at least 2 years).</div>';
     }
 
     // Work in ascending order for layout
@@ -3290,122 +3398,136 @@ function renderTimelineTab(yearRecords) {
     const minY = years[0], maxY = years[years.length - 1];
     const span = maxY - minY || 1;
 
-    const W = 560, H = 100;
-    const padL = 30, padR = 30, midY = 42;
+    const W = 600, H = 112;
+    const padL = 30, padR = 30, midY = 50;
     const innerW = W - padL - padR;
-
     const xOf = y => padL + ((y - minY) / span) * innerW;
 
-    // Build event list from year-on-year diffs
+    // Events from year-on-year diffs, written as words (labels are ink, never the mark colour)
     const events = [];
     for (let i = 1; i < asc.length; i++) {
         const prev = asc[i - 1], curr = asc[i];
         if (curr.year - prev.year > 4) continue;
-        if (!prev.has_bsl4 && curr.has_bsl4)  events.push({ year: curr.year, label: '⬆ BSL-4', color: '#c0392b' });
-        if (prev.has_bsl4  && !curr.has_bsl4) events.push({ year: curr.year, label: '⬇ BSL-4', color: '#888' });
+        if (!prev.has_bsl4 && curr.has_bsl4)  events.push({ year: curr.year, label: 'BSL-4 gained' });
+        if (prev.has_bsl4  && !curr.has_bsl4) events.push({ year: curr.year, label: 'BSL-4 lost' });
         const p4 = prev.bsl4_area_m2, c4 = curr.bsl4_area_m2;
-        if (p4 && c4 && Math.abs((c4-p4)/p4) >= 0.25) {
-            events.push({ year: curr.year, label: `${c4>p4?'▲':'▼'} ${Math.abs(((c4-p4)/p4)*100).toFixed(0)}% BSL-4`, color: '#e67e22' });
+        if (p4 && c4 && Math.abs((c4 - p4) / p4) >= 0.25) {
+            events.push({ year: curr.year, label: `BSL-4 area ${c4 > p4 ? '+' : '−'}${Math.abs(((c4 - p4) / p4) * 100).toFixed(0)}%` });
         }
     }
 
     // Year labels every 5 years or all years if span ≤ 10
     const labelYears = span <= 10 ? years : years.filter(y => y % 5 === 0 || y === minY || y === maxY);
 
-    // Draw the baseline, year dots, event markers
-    const baseline = `<line x1="${padL}" y1="${midY}" x2="${W-padR}" y2="${midY}" stroke="#3a3a5a" stroke-width="2"/>`;
+    const baseline = `<line class="tl-base" x1="${padL}" y1="${midY}" x2="${W - padR}" y2="${midY}"/>`;
 
+    // Each year is a focusable point; focus or hover shows its details
     const dots = asc.map(r => {
-        const x     = xOf(r.year).toFixed(1);
-        const fill  = r.has_bsl4 ? '#c0392b' : '#4a8ad4';
-        return `<circle cx="${x}" cy="${midY}" r="5" fill="${fill}" stroke="#1e2130" stroke-width="1.5" data-year="${r.year}" style="cursor:pointer"/>`;
+        const x = xOf(r.year).toFixed(1);
+        const desc = `${r.year}: containment ${r.highest_containment || 'not stated'}` +
+            (r.bsl4_area_m2 ? `, BSL-4 area ${r.bsl4_area_m2} m²` : '') +
+            (r.personnel_total ? `, personnel ${r.personnel_total}` : '');
+        return (r.has_bsl4 ? `<circle class="tl-ring" cx="${x}" cy="${midY}" r="9"/>` : '') +
+            `<circle class="tl-dot${r.has_bsl4 ? ' tl-dot-bsl4' : ''}" cx="${x}" cy="${midY}" r="${r.has_bsl4 ? 6 : 5}"
+                     data-year="${esc(r.year)}" tabindex="0" role="img" aria-label="${esc(desc)}"/>`;
     }).join('');
 
-    const yearLabels = labelYears.map(y => {
-        const x = xOf(y).toFixed(1);
-        return `<text x="${x}" y="${midY+20}" text-anchor="middle" class="tl-year-label">${y}</text>`;
-    }).join('');
+    const yearLabels = labelYears.map(y =>
+        `<text x="${xOf(y).toFixed(1)}" y="${midY + 26}" text-anchor="middle">${esc(y)}</text>`).join('');
 
     // Event annotation: alternate above/below to avoid overlap
     const eventSvg = events.map((ev, i) => {
-        const x   = xOf(ev.year).toFixed(1);
-        const up  = i % 2 === 0;
-        const lineY1 = up ? midY - 6 : midY + 6;
-        const lineY2 = up ? midY - 22 : midY + 22;
-        const textY  = up ? midY - 26 : midY + 30;
-        return `<line x1="${x}" y1="${lineY1}" x2="${x}" y2="${lineY2}" stroke="${ev.color}" stroke-width="1.2" stroke-dasharray="2,2"/>
-            <text x="${x}" y="${textY}" text-anchor="middle" font-size="8" fill="${ev.color}">${ev.label}</text>`;
+        const x = xOf(ev.year).toFixed(1);
+        const up = i % 2 === 0;
+        const y1 = up ? midY - 10 : midY + 10, y2 = up ? midY - 26 : midY + 36;
+        const ty = up ? midY - 30 : midY + 50;
+        return `<line class="tl-leader" x1="${x}" y1="${y1}" x2="${x}" y2="${y2}"/>
+            <text x="${x}" y="${ty}" text-anchor="middle">${esc(ev.label)}</text>`;
     }).join('');
 
-    // Tooltip on dot hover — use a global div
-    let tlTip = document.getElementById('tl-tooltip');
-    if (!tlTip) {
-        tlTip = document.createElement('div');
-        tlTip.id = 'tl-tooltip';
-        tlTip.className = 'tl-tooltip';
-        document.body.appendChild(tlTip);
-    }
-
-    // Build year info lookup for JS tooltip
+    // Year details for the tooltip, kept as data and written with textContent (never as HTML)
     const recMap = JSON.stringify(Object.fromEntries(asc.map(r => [r.year, {
-        cont: r.highest_containment || 'N/A',
+        cont: r.highest_containment || 'not stated',
         b4:   r.bsl4_area_m2 || null,
         p:    r.personnel_total || null,
     }])));
 
-    const svg = `<svg class="timeline-svg" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px"
-            xmlns="http://www.w3.org/2000/svg"
-            data-recs='${recMap.replace(/'/g, '&#39;')}'>
+    const summary = `Timeline of ${years.length} declarations from ${minY} to ${maxY}` +
+        (events.length ? `. Events: ${events.map(e => `${e.label} in ${e.year}`).join('; ')}` : '') + '.';
+
+    const svg = `<svg class="timeline-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"
+            xmlns="http://www.w3.org/2000/svg" role="group" aria-label="${esc(summary)}"
+            data-recs="${esc(recMap)}">
         ${baseline}${eventSvg}${dots}${yearLabels}
     </svg>`;
 
-    // Legend
-    const legend = `<div style="display:flex;gap:14px;margin-top:6px;font-size:11px;color:#8090b0">
-        <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#c0392b;margin-right:3px;vertical-align:middle"></span>BSL-4 year</span>
-        <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#4a8ad4;margin-right:3px;vertical-align:middle"></span>Non-BSL-4 year</span>
+    const legend = `<div class="chart-key">
+        <span class="chart-key-item"><span class="mk mk-a1 mk-bsl4" aria-hidden="true"></span>Year with a BSL-4 unit (ringed)</span>
+        <span class="chart-key-item"><svg class="key-dot" viewBox="0 0 10 10" aria-hidden="true"><circle class="tl-dot" cx="5" cy="5" r="4"/></svg>Other years</span>
     </div>`;
 
     return `<div class="timeline-wrap">${svg}${legend}</div>
-        <p style="font-size:11px;color:#8899c8;margin-top:8px">Hover dots for year details. Annotated events: BSL-4 gained/lost, large area changes.</p>`;
+        <p class="note mt-2">Hover over a point, or Tab to it, for that year's details. Annotated events: BSL-4 gained or lost, large area changes.</p>`;
 }
 
-// Dot hover handler (called from SVG mouseover on circles)
-// Attaches hover listeners to timeline SVG dots and hides tooltip on mouse leave.
-// Guarded by _timelineHoverInitialised to prevent listener accumulation when
-// the user switches away from and back to the Timeline tab within the same modal.
+// Hover and focus handlers for the timeline points. Guarded by _timelineHoverInitialised to
+// prevent listener accumulation when the user switches back to the Timeline tab.
 function initTimelineHover(container) {
     if (_timelineHoverInitialised) return;
     const svg = container.querySelector('svg.timeline-svg');
     if (!svg) return;
-    const tip = document.getElementById('tl-tooltip');
-    if (!tip) return;
+    let tip = document.getElementById('tl-tooltip');
+    if (!tip) {
+        tip = document.createElement('div');
+        tip.id = 'tl-tooltip';
+        tip.className = 'tl-tooltip';
+        tip.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(tip);
+    }
     _timelineHoverInitialised = true;
 
-    svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
-    const recs = JSON.parse(svg.dataset.recs || '{}');
+    let recs = {};
+    try { recs = JSON.parse(svg.dataset.recs || '{}'); } catch (_) { recs = {}; }
+    const hide = () => { tip.style.display = 'none'; };
 
-    svg.querySelectorAll('circle').forEach((dot, i) => {
-        dot.style.cursor = 'pointer';
-        dot.addEventListener('mouseover', e => {
-            const year = parseInt(dot.getAttribute('data-year') || '0') || null;
-            if (!year) return;
-            const r = recs[year];
-            if (!r) return;
-            tip.innerHTML = `<strong>${year}</strong><br>
-                Containment: ${r.cont}<br>
-                ${r.b4 ? `BSL-4 area: ${r.b4} m²<br>` : ''}
-                ${r.p  ? `Personnel: ${r.p}<br>` : ''}`;
-            tip.style.display = 'block';
-            tip.style.left = (e.clientX + 12) + 'px';
-            tip.style.top  = (e.clientY - 10) + 'px';
+    const show = (dot, clientX, clientY) => {
+        const year = parseInt(dot.getAttribute('data-year') || '0', 10) || null;
+        const r = year && recs[year];
+        if (!r) return;
+        tip.textContent = '';
+        const add = (cls, text) => { const el = document.createElement('span'); el.className = cls; el.textContent = text; tip.appendChild(el); };
+        add('tip-title', String(year));
+        add('d-block', `Containment: ${r.cont}`);
+        if (r.b4) add('d-block', `BSL-4 area: ${r.b4} m²`);
+        if (r.p)  add('d-block', `Personnel: ${r.p}`);
+        tip.style.display = 'block';
+        tip.style.left = (clientX + 12) + 'px';
+        tip.style.top  = (clientY - 10) + 'px';
+    };
+
+    svg.addEventListener('mouseleave', hide);
+    svg.querySelectorAll('circle.tl-dot').forEach(dot => {
+        dot.addEventListener('mouseover', e => show(dot, e.clientX, e.clientY));
+        dot.addEventListener('mouseleave', hide);
+        dot.addEventListener('focus', () => {
+            const b = dot.getBoundingClientRect();
+            show(dot, b.right, b.top);
         });
-        dot.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+        dot.addEventListener('blur', hide);
     });
 }
 
 // ── Static element listeners (replaces inline onchange/oninput/onkeydown) ──
 
 function initStaticListeners() {
+    // "Skip to the country list" must also open the list when it is folded away (phones)
+    const skipList = document.querySelector('.skip-link[href="#country-list"]');
+    if (skipList) skipList.addEventListener('click', e => {
+        e.preventDefault();
+        if (document.getElementById('sidebar').classList.contains('collapsed')) setSidebarCollapsed(false);
+        if (document.getElementById('panel-list').hidden) showPanel('list');
+        setTimeout(() => document.getElementById('country-list').focus(), 60);
+    });
     // Layer checkboxes
     ['A1', 'A2', 'G'].forEach(layer => {
         const el = document.getElementById(`layer-${layer}`);
@@ -3481,9 +3603,9 @@ function initEventDelegation() {
                 selectCountry(el.dataset.iso3);
                 break;
             case 'select-country-close-modal': {
-                const modalEl = document.getElementById(el.dataset.modalId || 'global-table-modal');
-                bootstrap.Modal.getInstance(modalEl)?.hide();
-                selectCountry(el.dataset.iso3);
+                // Wait for the dialog to close, so its focus return does not pull focus back
+                const iso3 = el.dataset.iso3;
+                _hideModalThen(el.dataset.modalId || 'global-table-modal', () => selectCountry(iso3));
                 break;
             }
             case 'show-entity':
@@ -3504,7 +3626,7 @@ function initEventDelegation() {
                 toggleFilterPanel();
                 break;
             case 'show-panel-list':
-                showPanel('list');
+                showPanel('list', true);
                 break;
             case 'switch-tab':
                 switchDetailTab(el.dataset.tab);
@@ -3623,6 +3745,19 @@ function initEventDelegation() {
                 toggleLegend(el);
                 break;
 
+            // ── Theme ──
+            case 'toggle-theme':
+                setThemeChoice(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+                break;
+            case 'set-theme':
+                setThemeChoice(el.dataset.theme);
+                break;
+
+            // ── Charts ──
+            case 'toggle-chart-table':
+                toggleChartTable(el);
+                break;
+
             // ── Filter chip clears ──
             case 'clear-ai-filter':
                 clearAIFilter();
@@ -3656,22 +3791,20 @@ function initEventDelegation() {
 
 /** Show skeleton placeholders in a container until real content loads. */
 function _showSkeleton(container, count = 3) {
-    container.innerHTML = Array.from({ length: count },
-        () => '<div class="skeleton" style="height:18px;margin:8px 12px;width:' + (60 + Math.random() * 30) + '%"></div>'
+    container.innerHTML = '<span class="visually-hidden">Loading…</span>' + Array.from({ length: count },
+        () => `<div class="skeleton" aria-hidden="true" style="width:${Math.round(60 + Math.random() * 30)}%"></div>`
     ).join('');
 }
 
 // ── Connection status monitor ─────────────────────────────────────────────
 
 (function initConnStatus() {
-    const dot = document.getElementById('conn-status');
-    if (!dot) return;
+    const badge = document.getElementById('conn-status');
+    if (!badge) return;
+    // A written word, shown only when something is wrong (empty means connected)
+    const set = text => { if (badge.textContent !== text) badge.textContent = text; };
 
-    /** Update dot based on online/offline state. */
-    function update() {
-        dot.classList.toggle('offline', !navigator.onLine);
-        dot.title = navigator.onLine ? 'Connected' : 'Offline';
-    }
+    function update() { set(navigator.onLine ? '' : 'Offline'); }
     window.addEventListener('online', update);
     window.addEventListener('offline', update);
     update();
@@ -3682,13 +3815,9 @@ function _showSkeleton(container, count = 3) {
         const t0 = performance.now();
         try {
             await fetch('/health', { method: 'HEAD', cache: 'no-store' });
-            const ms = performance.now() - t0;
-            dot.classList.toggle('slow', ms > 2000);
-            dot.title = ms > 2000 ? `Slow connection (${Math.round(ms)}ms)` : 'Connected';
-            dot.classList.remove('offline');
+            set(performance.now() - t0 > 2000 ? 'Slow connection' : '');
         } catch {
-            dot.classList.add('offline');
-            dot.title = 'Connection error';
+            set('Offline');
         }
     }
     setInterval(ping, 30000);
@@ -3705,4 +3834,54 @@ function esc(s) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+/**
+ * Return a URL only if it is a plain http(s) link; anything else (javascript:, data:, …)
+ * becomes '#'. Values from the database are never put into href without this.
+ */
+function safeUrl(u) {
+    if (u == null) return '#';
+    const str = String(u).trim();
+    if (!str) return '#';
+    try {
+        const url = new URL(str, location.origin);
+        return (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : '#';
+    } catch (_) {
+        return '#';
+    }
+}
+
+/**
+ * One CSV cell. Text that a spreadsheet would run as a formula (starting with
+ * = + - @, a tab or a carriage return) gets a leading apostrophe so it stays text.
+ * Plain numbers, including negatives, are left as they are.
+ */
+function csvCell(v) {
+    let str = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(str) && !/^-?\d+(\.\d+)?$/.test(str)) str = "'" + str;
+    return `"${str.replace(/"/g, '""')}"`;
+}
+
+function csvRow(values) { return values.map(csvCell).join(','); }
+
+/** Arrow keys, Home and End move between tabs in any role="tablist" (roving tabindex). */
+function initTabKeys() {
+    document.addEventListener('keydown', e => {
+        const tab = e.target.closest && e.target.closest('[role="tab"]');
+        if (!tab) return;
+        const list = tab.closest('[role="tablist"]');
+        if (!list) return;
+        const tabs = [...list.querySelectorAll('[role="tab"]')].filter(t => !t.hidden && !t.disabled);
+        const i = tabs.indexOf(tab);
+        let next = null;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = tabs[(i + 1) % tabs.length];
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = tabs[(i - 1 + tabs.length) % tabs.length];
+        else if (e.key === 'Home') next = tabs[0];
+        else if (e.key === 'End') next = tabs[tabs.length - 1];
+        if (!next) return;
+        e.preventDefault();
+        next.focus();
+        next.click(); // tabs switch on focus (automatic activation)
+    });
 }
