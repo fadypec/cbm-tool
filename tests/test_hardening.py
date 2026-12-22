@@ -600,7 +600,7 @@ class TestReviewNotesPrivate:
     def test_reviewer_sees_flag_and_note_uncached(self, client):
         c, pool = client
         _entity_rows(pool)
-        r = c.get("/api/entity/DEU_001", headers={"X-Review-Key": "test-review-key"})
+        r = c.get("/api/entity/DEU_001", headers={"X-Review-Key": REVIEW_KEY})
         assert r.status_code == 200
         rec = r.json()["year_records"][0]
         assert rec["flagged_for_review"] is True
